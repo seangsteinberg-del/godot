@@ -268,7 +268,7 @@ Vector<uint8_t> RenderingDevice::shader_compile_spirv_from_source(ShaderStage p_
 #ifdef MODULE_GLSLANG_ENABLED
 		case ShaderLanguage::SHADER_LANGUAGE_GLSL: {
 			ShaderLanguageVersion language_version = driver->get_shader_container_format().get_shader_language_version();
-			ShaderSpirvVersion spirv_version = driver->get_shader_container_format().get_shader_spirv_version();
+			ShaderSpirvVersion spirv_version = driver->get_shader_container_format().get_shader_spirv_version(p_stage);
 			const String parsed = ShaderIncludeDB::parse_include_files(p_source_code);
 			// THE SPIR-V CACHED ON DISK (Longshot patch #53, 10-22): a program compiled from its source at a boot - the game's clouds, sky, terrain, ocean,
 			// lens and exhaust kernels - is compiled by glslang once and its SPIR-V kept under the user's shader cache; a later boot reads the
