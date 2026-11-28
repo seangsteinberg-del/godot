@@ -224,7 +224,15 @@ void light_compute(hvec3 N, hvec3 L, hvec3 V, half A, float light_radius, hvec3 
 		half Gr = V_Kelemen(cLdotH);
 		half Fr = mix(half(0.04), half(1.0), cLdotH5) * clearcoat;
 		cc_attenuation = half(1.0) - Fr;
-		half clearcoat_specular_brdf_NL = Dr * Gr * Fr * ccNdotL;
+		// LONGSHOT [patch] #134 A REFLECTION IS NO BRIGHTER THAN WHAT IT REFLECTS (the law at the base lobe, below): the coat
+		// mirrors every light as a POINT - a giant thirty degrees across as a dot whose peak is 1 / (pi alpha^2), times Kelemen's
+		// visibility, unbounded at grazing - and is bounded here by the disc's radiance
+		half coat_lobe = Dr * Gr * ccNdotL;
+		if (light_radius > 0.0) {
+			float coat_disc_sin = sin(min(light_radius, 1.5707963));
+			coat_lobe = min(coat_lobe, half(min(1.0 / (M_PI * max(coat_disc_sin * coat_disc_sin, 1e-12)), 65000.0)));
+		}
+		half clearcoat_specular_brdf_NL = coat_lobe * Fr;
 		specular_light += clearcoat_specular_brdf_NL * light_color * attenuation * specular_amount;
 #endif // LIGHT_CLEARCOAT_USED
 
@@ -313,7 +321,22 @@ void light_compute(hvec3 N, hvec3 L, hvec3 V, half A, float light_radius, hvec3 
 			// https://google.github.io/filament/Filament.html#lighting/occlusion/specularocclusion
 			half f90 = clamp(dot(f0, hvec3(50.0 * 0.33)), metallic, half(1.0));
 			hvec3 F = f0 + (f90 - f0) * cLdotH5;
-			hvec3 specular_brdf_NL = energy_compensation * cNdotL * D * F * G;
+			// LONGSHOT [patch] #134 A REFLECTION IS NO BRIGHTER THAN WHAT IT REFLECTS (11-28; the director's frames of a craft
+			// before a gas giant, a white star on its every edge and none beside the giant: "if you read the code somethign
+			// strange or silly is happeneing with tis light reflection"). A light with a disc of radius r and irradiance E has
+			// the radiance E / (pi sin^2 r), and no surface mirrors it brighter than that times its Fresnel. Patch 14's disc
+			// normalizes the lobe's PEAK, and the lobe is then multiplied by the visibility term, which has no bound as N.V goes
+			// to nought: a rim's pixel that mirrors any part of a wide disc stood several times brighter than the disc (measured
+			// 11-28, game/tests/court_glints.gd: 4.2 to 4.9 whites on single pixels of the craft's outline, at every version of
+			// its parts, the giant's face under one) - caught by one jittered sample in sixteen, and a star under the lens.
+			// THE LAW: the lobe (D x V x N.L) is no more than 1 / (pi sin^2 r). A point light (r = 0) is untouched; the Sun's
+			// quarter of a degree bounds it at some fifteen thousand
+			half lobe = cNdotL * D * G;
+			if (light_radius > 0.0) {
+				float disc_sin = sin(min(light_radius, 1.5707963));
+				lobe = min(lobe, half(min(1.0 / (M_PI * max(disc_sin * disc_sin, 1e-12)), 65000.0)));
+			}
+			hvec3 specular_brdf_NL = energy_compensation * lobe * F;
 			specular_light += specular_brdf_NL * light_color * attenuation * cc_attenuation * specular_amount;
 #endif
 		}
