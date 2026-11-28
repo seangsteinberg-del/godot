@@ -19,7 +19,7 @@
 // CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ///////////////////////////////////////////////////////////////////////////////////
 // File changes (yyyy-mm-dd)
-// 2026-11-15: LONGSHOT [patch] #113: a thin thing of geometry, once seen, is held until it is seen again (it shook at a still eye)
+// 2026-11-28: LONGSHOT [patch] #132: a still pixel whose light goes back and forth with no net change keeps its history (a thing thinner than a pixel flashed); #113 leaves
 // 2026-10-05: LONGSHOT [patch] #10: the flicker guard bounded so a steady input always converges (a bright point's centre drew black)
 // 2025-11-05: Jakub Brzyski: Added dynamic variance, base variance value adjusted to reduce ghosting
 // 2022-05-06: Panos Karabelas: first commit
@@ -54,6 +54,11 @@ layout(rgba16f, set = 0, binding = 5) uniform restrict writeonly image2D output_
 // LONGSHOT patch #25 THE SETTLED GAS STANDS: a layer settled by its own history before the transparent pass (the exhaust's gas), its
 // opacity in alpha - the transparent default where none was handed over
 layout(set = 0, binding = 6) uniform sampler2D settled_buffer;
+// LONGSHOT [patch] #132 A STILL PIXEL THAT GOES BACK AND FORTH KEEPS ITS HISTORY: a pixel's state from the frame before - the
+// (bounded) luminance it was handed, that luminance's travel over the last few frames and its net travel, and the frames it
+// has been held - read where the history is read, written beside the resolved frame
+layout(set = 0, binding = 7) uniform sampler2D sway_buffer; // (r the luminance handed, g its travel, b its net travel, a the frames of hold left and, in sixty-fourths, the frames held)
+layout(rgba16f, set = 0, binding = 8) uniform restrict writeonly image2D sway_output;
 
 layout(push_constant, std430) uniform Params {
 	vec2 resolution;
@@ -282,6 +287,16 @@ vec3 clip_aabb(vec3 aabb_min, vec3 aabb_max, vec3 p, vec3 q) {
 	return p + r;
 }
 
+const vec3 lumCoeff = vec3(0.299f, 0.587f, 0.114f);
+
+float luminance(vec3 color) {
+	return max(dot(color, lumCoeff), 0.0001f);
+}
+
+float lum_bounded(vec3 hdr) {
+	return luminance(to_bounded(finite_color(hdr)));
+}
+
 // Clip history to the neighbourhood of the current sample, in linear light, within the neighbourhood's own range ([patch] #108, #109)
 vec3 clip_history_3x3(uvec2 group_pos, vec3 color_history, vec2 velocity_closest) {
 	// Sample a 3x3 neighbourhood
@@ -320,72 +335,39 @@ vec3 clip_history_3x3(uvec2 group_pos, vec3 color_history, vec2 velocity_closest
 									TAA
 ------------------------------------------------------------------------------*/
 
-const vec3 lumCoeff = vec3(0.299f, 0.587f, 0.114f);
-
-float luminance(vec3 color) {
-	return max(dot(color, lumCoeff), 0.0001f);
-}
-
-// LONGSHOT [patch] #113 A THIN THING SEEN IS HELD UNTIL IT IS SEEN AGAIN. A piece of geometry thinner than a pixel - a lattice's
-// lace, a window's bar, a handrail, a painted line a hand over its floor - is met by a frame's one jittered sample in some frames
-// and missed in the rest. In a frame that misses it nothing of it stands in the pixel's 3x3 neighbourhood, so the clip
-// (clip_history_3x3: the history held to its neighbourhood's own range, [patch] #108) takes it out of the history whole; the
-// next hit puts a sixteenth of it back; the miss after takes that out again. At a still eye over still things the picture
-// SHOOK wherever the site had thin steel (the director, 11-15, of the launch complex seen from the air: "some of the mesh
-// parts look like they are shaking for example these windows"; measured, tools/site/shimmer.py, two frames of one still view
-// eight frames apart: the worst 64-pixel tiles 7 to 16 per cent changed under this filter, none at all with no filter).
-// THE LAW: a pixel whose sample MET a thin thing - it stands apart from both its neighbours across one of the four lines
-// through it IN COLOUR AND IN DEPTH, proud of the plane between them (a line or a point of geometry: never an edge, where one side agrees;
-// never a glint, a star or a mote of gas, which have no depth of their own and keep the filter exactly as it was) - is LOCKED:
-// the lock rides the history's alpha, travels with the history's reprojection, fades over LOCK_FRAMES frames (longer than the
-// jitter's sixteen, so a thing a sixteenth of a pixel wide is met again before its lock is gone) and is dropped wherever the
-// pixel's motion is not its history's. While a pixel is locked its history is NOT clipped: it is the history's own texel (the plain sample: no
-// spline lobe to hold dark, #108's fault), and the sixteenth blend converges on the thing's true share of the pixel - a
-// steady faint line where there was a flashing one. Nothing held can stand for good: every frame still blends the input in.
-#define LOCK_FRAMES 24.0
-#define LOCK_COLOUR_LO 0.05 // the centre apart from both sides by this share of the brightest of the three: no lock under it ...
-#define LOCK_COLOUR_HI 0.20 // ... a whole lock from here
-// ... and PROUD OF THE PLANE BETWEEN ITS TWO NEIGHBOURS by this share of its own depth (a plane's depth is linear across the
-// screen: nought). THE GROUND IS NOT A THIN THING: a hill's own roundness stands a pixel's middle proud of its neighbours too -
-// by the pixel's width squared over twice the hill's radius, a few millionths of its depth for ground a kilometre off - and
-// every grain of a grass texture is apart from its neighbours in colour. At one threshold of two millionths the whole
-// textured ground locked (measured 11-15, the pads from the air: the worst tile 14.7 per cent changed, from 4.5), so the
-// lock begins well over a hill's roundness and is whole at a bar's (a mullion a hand proud of its wall, seen aslant from
-// seven hundred metres, stands seventy millionths proud)
-#define LOCK_DEPTH_LO 0.00001
-#define LOCK_DEPTH_HI 0.00005
-
-float lum_bounded(vec3 hdr) {
-	return luminance(to_bounded(finite_color(hdr)));
-}
-
-// 0 on a flat and on an edge; up to 1 where the sample met a line or a point of geometry about a pixel wide or thinner
-float thin_thing(uvec2 group_pos) {
-	const ivec2 across[4] = { ivec2(3, 5), ivec2(1, 7), ivec2(0, 8), ivec2(2, 6) };
-	float c = lum_bounded(load_color(group_pos + kOffsets3x3[4]));
-	float dc = load_depth(group_pos + kOffsets3x3[4]);
-	if (dc <= 0.0) {
-		return 0.0; // (the sky: nothing of geometry)
-	}
-	float found = 0.0;
-	for (int i = 0; i < 4; i++) {
-		float da = load_depth(group_pos + kOffsets3x3[across[i].x]);
-		float db = load_depth(group_pos + kOffsets3x3[across[i].y]);
-		// (the depth runs from 1 at the eye to 0 far away: nearer is greater, and across a plane it runs straight, so the
-		// middle of two neighbours is the plane's own depth between them. PROUD OF THAT MIDDLE, never nearer than both: a
-		// bar on a wall seen aslant is proud of its wall by less than the wall's own run from one pixel to the next - the
-		// first form of this test held the lattices against the sky and left every window's bars shaking, measured 11-15)
-		float proud = smoothstep(LOCK_DEPTH_LO, LOCK_DEPTH_HI, (dc - 0.5 * (da + db)) / dc);
-		if (proud <= 0.0) {
-			continue;
-		}
-		float a = lum_bounded(load_color(group_pos + kOffsets3x3[across[i].x]));
-		float b = lum_bounded(load_color(group_pos + kOffsets3x3[across[i].y]));
-		float apart = max(min(c - a, c - b), min(a - c, b - c)); // over both, or under both
-		found = max(found, proud * smoothstep(LOCK_COLOUR_LO, LOCK_COLOUR_HI, apart / max(max(a, b), max(c, 0.02))));
-	}
-	return found;
-}
+// LONGSHOT [patch] #132 A STILL PIXEL THAT GOES BACK AND FORTH KEEPS ITS HISTORY. The clip above holds the history to what its
+// 3x3 neighbourhood shows IN THIS FRAME - and a thing thinner than a pixel is in no frame whose one jittered sample misses it.
+// Measured (11-28, game/tests/court_glints.gd, a craft held before a gas giant with the sun 23 degrees off straight behind it,
+// nothing moving): every rounded edge carries a sunlit sliver a tenth of a pixel wide; the pixel it crosses is handed
+// 0 0 4.2 0 0 4.2 0 0 whites over the jitter's frames and was shown 0 0 56 2 1 57 0 0 (of 255) - let in by the frame that met it
+// and TAKEN OUT WHOLE BY THE NEXT FRAME'S CLIP: the director's "glitchy lights ... constantly flickering". No version of the
+// craft's geometry changed it (its hero 9.2 flicks a frame, its coarsest level 10.8: the sliver is the shape's and the light's).
+// THE LAW: where a pixel is STILL and the light it is handed GOES BACK AND FORTH WITH NO NET CHANGE, the change is the jitter's
+// - the scene under the pixel seen a sample at a time - and the history is this pixel's own: it is kept as it was, unclipped.
+// Still: on the screen, not uncovered, and neither the pixel nor its history moving a quarter of a texel a frame. Back and
+// forth: the handed luminance's travel over the last few frames (the sum of its steps, each frame keeping three quarters of
+// the sum before) against its net travel (the same sum, signed) - a thing met by a sample and missed by the next has travelled
+// and gone nowhere; A LIGHT SWITCHED ON, A SHADOW CROSSING, a puff passing in has travelled one way, and is clipped as it
+// always was. A held pixel is averaged over as many frames as it has been held (sixteen at the least, sixty-three at the
+// most), so the line a thing thinner than a pixel draws is steady.
+// THE HOLD IS BEGUN, ENDED, AND LAPSES. Begun by a step that brings the luminance STRAIGHT BACK (this frame's step a large
+// share of a travel that has gone nowhere: a smooth change - a wave, a drift, a thing passing with no motion written - makes
+// no such step, its turns being its smallest steps). Ended by a step ONE WAY that explains what is held (as large as half the
+// history's distance outside this frame's box: the scene changed), or by the pixel moving. And it LAPSES when no step has
+// brought the luminance back for a jitter cycle and a half: a thin thing gone - a light put out, with the pixel handed the
+// same dark as on every frame that missed it - leaves no line fading behind it.
+// ITS FIRST WRITING (the range a history is held to is the cycle's: the least and the most the neighbourhood had shown over
+// thirty-two frames, carried by the reprojection) held the flash - 12.2 flicks a frame to 3.4 - and GHOSTED IN A TURN (a
+// doubled dome, a tank in stripes: a moving pixel's remembered range is stale), measured the same night. A moving pixel is
+// held by nothing here: it is drawn exactly as before this patch.
+// IT STANDS IN #113'S PLACE (A THIN THING SEEN IS HELD UNTIL IT IS SEEN AGAIN, 11-15): that held a pixel's history unclipped
+// for twenty-four frames where the sample met geometry proud of its neighbours' plane IN DEPTH - never a bright sliver on a
+// smooth rim, which is what flashed - and held it through motion.
+#define SWAY_KEEP 0.75 // each frame keeps three quarters of the travel before it: a memory of about four frames
+#define STILL_TEXELS 0.25 // a pixel moving this far a frame, or its history, is not still
+#define SWAY_SHARE 0.4 // a step is the luminance's own doing where it is this share of the travel
+#define HOLD_FRAMES 24.0 // a step straight back holds the pixel this many frames: a jitter cycle and a half
+#define HELD_FRAMES_MOST 63.0 // a held pixel is averaged over as many frames as it has been held, up to this
 
 // This is "velocity disocclusion" as described by https://www.elopezr.com/temporal-aa-and-the-quest-for-the-holy-trail/.
 // We use texel space, so our scale and threshold differ.
@@ -397,8 +379,8 @@ float get_factor_disocclusion(vec2 uv_reprojected, vec2 velocity) {
 	return clamp(disocclusion * DISOCCLUSION_SCALE, 0.0, 1.0);
 }
 
-// (the resolved colour, and in alpha the pixel's lock: [patch] #113)
-vec4 temporal_antialiasing(uvec2 pos_group_top_left, uvec2 pos_group, uvec2 pos_screen, vec2 uv, sampler2D tex_history) {
+// (the resolved colour, and the pixel's state for the frame after: [patch] #132)
+vec3 temporal_antialiasing(uvec2 pos_group_top_left, uvec2 pos_group, uvec2 pos_screen, vec2 uv, sampler2D tex_history, out vec4 r_sway) {
 	// Get the velocity of the current pixel
 	vec2 velocity = imageLoad(velocity_buffer, ivec2(pos_screen)).xy;
 
@@ -414,6 +396,7 @@ vec4 temporal_antialiasing(uvec2 pos_group_top_left, uvec2 pos_group, uvec2 pos_
 	// Clip history to the neighbourhood of the current sample (fixes a lot of the ghosting).
 	vec2 velocity_closest = vec2(0.0); // This is best done by using the velocity with the closest depth.
 	get_closest_pixel_velocity_3x3(pos_group, pos_group_top_left, velocity_closest);
+	vec3 color_history_kept = color_history; // (the history as it was kept: what a held pixel keeps, [patch] #132)
 	color_history = clip_history_3x3(pos_group, color_history, velocity_closest);
 
 	// If re-projected UV is out of screen, converge to current color immediately.
@@ -422,23 +405,45 @@ vec4 temporal_antialiasing(uvec2 pos_group_top_left, uvec2 pos_group, uvec2 pos_
 	// Increase blend factor when there is disocclusion (fixes a lot of the remaining ghosting).
 	float factor_disocclusion = get_factor_disocclusion(uv_reprojected, velocity);
 
-	// LONGSHOT [patch] #113 A THIN THING SEEN IS HELD UNTIL IT IS SEEN AGAIN: where the history is locked - it comes from a pixel
-	// that met a thin thing of geometry within the last LOCK_FRAMES frames, and nothing was uncovered since - the history is its
-	// own texel, unclipped; the lock is renewed where this frame's sample meets such a thing, and fades where it does not
-	vec4 history_plain = textureLod(tex_history, uv_reprojected, 0.0);
-	// (A LOCK IS DROPPED BY ANY MOTION OF ITS OWN: the filter's disocclusion waits for two and a half texels a frame, and a
-	// thing crossing a locked pixel slower than that - a walker far off, a rocket on its way out - would be drawn through
-	// the held lines behind it. Where the pixel's motion is not the motion its history had, to a tenth of a texel, the
-	// lock is gone and the clip stands as it always did. A still eye over still things has none; a turning eye carries
-	// the lock with the reprojection, both motions the eye's own.)
+	// LONGSHOT [patch] #132 A STILL PIXEL THAT GOES BACK AND FORTH KEEPS ITS HISTORY (the law above).
+	// STILL: on the screen, not uncovered, a state kept for it, and neither this pixel nor its history moving. (The state is read
+	// at its own texel, never between two: it is a still pixel's, and two of its numbers share a channel)
+	vec4 sway_was = texelFetch(sway_buffer, clamp(ivec2(uv_reprojected * params.resolution), ivec2(0), ivec2(params.resolution) - ivec2(1)), 0);
 	vec2 velocity_was = imageLoad(last_velocity_buffer, ivec2(uv_reprojected * params.resolution)).xy;
-	float own_motion = length((velocity_was - velocity) * params.resolution);
-	float held = clamp(history_plain.a, 0.0, 1.0) * (1.0 - factor_screen) * (1.0 - smoothstep(0.1, 0.4, own_motion));
-	color_history = mix(color_history, finite_color(history_plain.rgb), held);
-	float lock = max(thin_thing(pos_group), held - 1.0 / LOCK_FRAMES);
+	float moved = max(length(velocity * params.resolution), length(velocity_was * params.resolution));
+	float still = (1.0 - factor_screen) * (1.0 - factor_disocclusion) * (1.0 - smoothstep(STILL_TEXELS * 0.2, STILL_TEXELS, moved)) * step(0.00005, sway_was.r);
+	// THE HANDED LUMINANCE'S TRAVEL over the last few frames, its net travel, and this frame's share of the travel
+	float lum_now = lum_bounded(color_input);
+	float step_now = (lum_now - sway_was.r) * still;
+	float travel = sway_was.g * SWAY_KEEP * still + abs(step_now);
+	float net = sway_was.b * SWAY_KEEP * still + step_now;
+	float share = travel > 1.0e-6 ? abs(step_now) / travel : 0.0;
+	float nowhere = travel > 1.0e-6 ? 1.0 - abs(net) / travel : 0.0;
+	// (what is held: how far the history as it was kept lies outside this frame's box)
+	float held_excess = abs(lum_bounded(color_history_kept) - lum_bounded(color_history));
+	// THE HOLD begun, ended, lapsing (the law above); the frames it has stood, for the average
+	float hold_left = floor(sway_was.a);
+	float held_frames = fract(sway_was.a) * 64.0;
+	if (still < 0.5) {
+		hold_left = 0.0;
+		held_frames = 0.0;
+	} else if (share >= SWAY_SHARE && nowhere >= 0.4) {
+		hold_left = HOLD_FRAMES;
+	} else if (share >= SWAY_SHARE && nowhere < 0.2 && abs(step_now) >= 0.5 * held_excess) {
+		hold_left = 0.0;
+	} else {
+		hold_left = max(hold_left - 1.0, 0.0);
+	}
+	float hold = hold_left > 0.5 ? still : 0.0;
+	color_history = mix(color_history, color_history_kept, hold);
+	held_frames = min(held_frames + (hold > 0.5 ? 1.0 : 0.0), HELD_FRAMES_MOST);
+	r_sway = vec4(lum_now, travel, net, hold_left + held_frames / 64.0);
 
 	// Compute blend factor
-	float blend_factor = RPC_16; // We want to be able to accumulate as many jitter samples as we generated, that is, 16.
+	// We want to be able to accumulate as many jitter samples as we generated, that is, 16 - and a held pixel as many frames as
+	// it has been held ([patch] #132: at a sixteenth a frame the line a thing thinner than a pixel draws rose and fell with the
+	// jitter's cycle, 39 to 71 of 255)
+	float blend_factor = 1.0 / clamp(held_frames, 16.0, HELD_FRAMES_MOST);
 	{
 		// Add to the blend factor
 		blend_factor = clamp(blend_factor + factor_screen + factor_disocclusion, 0.0, 1.0);
@@ -463,10 +468,10 @@ vec4 temporal_antialiasing(uvec2 pos_group_top_left, uvec2 pos_group, uvec2 pos_
 		// flicker (a thin bright feature alternating under the jitter: the same quarter weight at diff 0.5 as before); a
 		// total one is a change, and a change converges at the blend's own rate
 		float steady = 1.0 - 0.75 * 4.0 * diff * (1.0 - diff);
-		// (LONGSHOT [patch] #113: THE GUARD STANDS FOR A LOCKED PIXEL TOO. It is what keeps a held line still: a hit, a
-		// half-way disagreement with the line's own running mean, enters at a quarter of the blend. Taken off the locked
-		// pixels - every sample at the blend's whole sixteenth - the held lattices and bars swung with the jitter's cycle:
-		// measured 11-15, the worst tiles 5.6, 7.3 and 10.4 per cent against 1.8 and 2.5 with it.)
+		// (IT IS WHAT KEEPS A LINE THINNER THAN A PIXEL STILL, [patch] #132: a sample that meets it, a half-way disagreement with
+		// the line's own running mean, enters at a quarter of the blend. Without it, every sample at the blend's whole
+		// sixteenth, such lines swung with the jitter's cycle - measured 11-15 on #113's held pixels: the worst tiles 5.6, 7.3
+		// and 10.4 per cent against 1.8 and 2.5 with it.)
 		blend_factor *= steady;
 
 		// LONGSHOT [patch] #25 THE SETTLED GAS STANDS: a layer settled by its own history on the pixels' centres (the exhaust's gas: its
@@ -481,7 +486,7 @@ vec4 temporal_antialiasing(uvec2 pos_group_top_left, uvec2 pos_group, uvec2 pos_
 		color_resolved = from_bounded(color_resolved);
 	}
 
-	return vec4(color_resolved, lock);
+	return color_resolved;
 }
 
 void main() {
@@ -497,7 +502,8 @@ void main() {
 	const uvec2 pos_screen = gl_GlobalInvocationID.xy;
 	const vec2 uv = (gl_GlobalInvocationID.xy + 0.5f) / params.resolution;
 
-	// (the lock in alpha is the HISTORY's alone: taa.cpp keeps it there and hands the frame on with an alpha of one, as before)
-	vec4 result = temporal_antialiasing(pos_group_top_left, pos_group, pos_screen, uv, history_buffer);
-	imageStore(output_buffer, ivec2(gl_GlobalInvocationID.xy), result);
+	vec4 sway;
+	vec3 result = temporal_antialiasing(pos_group_top_left, pos_group, pos_screen, uv, history_buffer, sway);
+	imageStore(output_buffer, ivec2(gl_GlobalInvocationID.xy), vec4(result, 1.0));
+	imageStore(sway_output, ivec2(gl_GlobalInvocationID.xy), sway); // ([patch] #132)
 }
