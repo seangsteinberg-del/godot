@@ -19,6 +19,7 @@
 // CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ///////////////////////////////////////////////////////////////////////////////////
 // File changes (yyyy-mm-dd)
+// 2026-11-29: LONGSHOT [patch] #135: a moving pixel is drawn from its frame - the clip box not shut by the motion (a turning eye saw a box blur), more of the frame as it moves, and #113's hold a still pixel's alone
 // 2026-11-15: LONGSHOT [patch] #113: a thin thing of geometry, once seen, is held until it is seen again (it shook at a still eye)
 // 2026-10-05: LONGSHOT [patch] #10: the flicker guard bounded so a steady input always converges (a bright point's centre drew black)
 // 2025-11-05: Jakub Brzyski: Added dynamic variance, base variance value adjusted to reduce ghosting
@@ -283,7 +284,7 @@ vec3 clip_aabb(vec3 aabb_min, vec3 aabb_max, vec3 p, vec3 q) {
 }
 
 // Clip history to the neighbourhood of the current sample, in linear light, within the neighbourhood's own range ([patch] #108, #109)
-vec3 clip_history_3x3(uvec2 group_pos, vec3 color_history, vec2 velocity_closest) {
+vec3 clip_history_3x3(uvec2 group_pos, vec3 color_history) {
 	// Sample a 3x3 neighbourhood
 	vec3 s1 = finite_color(load_color(group_pos + kOffsets3x3[0]));
 	vec3 s2 = finite_color(load_color(group_pos + kOffsets3x3[1]));
@@ -299,7 +300,10 @@ vec3 clip_history_3x3(uvec2 group_pos, vec3 color_history, vec2 velocity_closest
 	vec3 color_avg = (s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9) * RPC_9;
 	vec3 color_avg2 = ((s1 * s1) + (s2 * s2) + (s3 * s3) + (s4 * s4) + (s5 * s5) + (s6 * s6) + (s7 * s7) + (s8 * s8) + (s9 * s9)) * RPC_9;
 	// Use variance clipping as described in https://developer.download.nvidia.com/gameworks/events/GDC2016/msalvi_temporal_supersampling.pdf
-	float box_size = mix(0.0f, params.variance_dynamic, smoothstep(0.02f, 0.0f, length(velocity_closest)));
+	// LONGSHOT [patch] #135 THE CLIP BOX IS NOT SHUT BY THE MOTION (the law at A MOVING PIXEL, below): upstream's dynamic variance
+	// (2025-11-05) shrank the box to nought as the closest pixel's motion rose to two hundredths of the picture a frame - and a
+	// shut box makes the history the neighbourhood's MEAN: the frame was a box blur for as long as the eye swung
+	float box_size = params.variance_dynamic;
 	vec3 dev = sqrt(abs(color_avg2 - (color_avg * color_avg))) * box_size;
 	// ... MET WITH the neighbourhood's own range ([patch] #108): one outlier widens the variance past every sample there is
 	vec3 near_min = min(min(min(s1, s2), min(s3, s4)), min(min(s5, s6), min(min(s7, s8), s9)));
@@ -397,6 +401,27 @@ float get_factor_disocclusion(vec2 uv_reprojected, vec2 velocity) {
 	return clamp(disocclusion * DISOCCLUSION_SCALE, 0.0, 1.0);
 }
 
+// LONGSHOT [patch] #135 A MOVING PIXEL IS DRAWN FROM ITS FRAME (11-29; the director: "sometimes when i move my camera quicly btw
+// i see enitre thing blur like ships or even for example when the habitat spins quickly under warp i can see it leaving a
+// trail"; "okay do the proper structural root cause fix"). Three things made a moving picture wrong here:
+// THE CLIP BOX WAS SHUT BY THE MOTION (clip_history_3x3, above: upstream's) - the history became the neighbourhood's mean;
+// A MOVING PIXEL TOOK NO MORE OF ITS FRAME THAN A STILL ONE - a sixteenth, and a quarter of that where it disagreed with its
+// history (the flicker guard, which in motion reads the motion itself as flicker);
+// A THIN THING'S HOLD (#113) WAS CARRIED BY A STEADY MOTION - its history unclipped and read between texels, twenty-four
+// frames long, behind whatever turned.
+// THE LAW: the clip box stands at every speed; the frame's share of a moving pixel rises from the sixteenth to a quarter as
+// its motion rises from half a texel to eight a frame; the flicker guard and #113's hold are A STILL PIXEL'S - neither it
+// nor its history moving a quarter of a texel a frame. A still pixel is drawn exactly as before this patch.
+// MEASURED (game/tests/court_glints.gd, 11-29, the eye swung about a craft at 2, 6 and 12 degrees a frame; take base2 on the
+// resolve before this, take s135g on a moving pixel drawn so): the last moving frame's detail on the craft's pixels 4.31 /
+// 5.32 / 5.03 before, 4.96 / 6.15 / 6.47 after (the still picture 5.7; unfiltered 8.7: what passes the still picture's is an
+// edge's stair in motion); THE TRAIL - the ground's pixels within ten of the craft's outline that leave the still picture
+// by thirty levels while it turns - 1.17 / 1.55 / 1.35 per cent before, 0.75 / 1.08 / 1.34 after. #113 REMOVED WHOLE was
+// tried first (the same take) and withdrawn: the still picture's thin things lost a seventh of their detail (5.0 for 5.7).
+#define STILL_TEXELS 0.25 // a pixel moving this far a frame, or its history, is not still
+#define MOVING_SHARE_MOST 0.25 // the frame's share of a pixel moving MOVING_TEXELS a frame or more
+#define MOVING_TEXELS 8.0
+
 // (the resolved colour, and in alpha the pixel's lock: [patch] #113)
 vec4 temporal_antialiasing(uvec2 pos_group_top_left, uvec2 pos_group, uvec2 pos_screen, vec2 uv, sampler2D tex_history) {
 	// Get the velocity of the current pixel
@@ -412,9 +437,8 @@ vec4 temporal_antialiasing(uvec2 pos_group_top_left, uvec2 pos_group, uvec2 pos_
 	vec3 color_history = finite_color(sample_catmull_rom_9(tex_history, uv_reprojected, params.resolution).rgb);
 
 	// Clip history to the neighbourhood of the current sample (fixes a lot of the ghosting).
-	vec2 velocity_closest = vec2(0.0); // This is best done by using the velocity with the closest depth.
-	get_closest_pixel_velocity_3x3(pos_group, pos_group_top_left, velocity_closest);
-	color_history = clip_history_3x3(pos_group, color_history, velocity_closest);
+	// (The closest pixel's velocity was fetched here for the box's size alone: read for nothing since [patch] #135.)
+	color_history = clip_history_3x3(pos_group, color_history);
 
 	// If re-projected UV is out of screen, converge to current color immediately.
 	float factor_screen = any(lessThan(uv_reprojected, vec2(0.0))) || any(greaterThan(uv_reprojected, vec2(1.0))) ? 1.0 : 0.0;
@@ -429,11 +453,14 @@ vec4 temporal_antialiasing(uvec2 pos_group_top_left, uvec2 pos_group, uvec2 pos_
 	// (A LOCK IS DROPPED BY ANY MOTION OF ITS OWN: the filter's disocclusion waits for two and a half texels a frame, and a
 	// thing crossing a locked pixel slower than that - a walker far off, a rocket on its way out - would be drawn through
 	// the held lines behind it. Where the pixel's motion is not the motion its history had, to a tenth of a texel, the
-	// lock is gone and the clip stands as it always did. A still eye over still things has none; a turning eye carries
-	// the lock with the reprojection, both motions the eye's own.)
+	// lock is gone and the clip stands as it always did. AND THE HOLD IS A STILL PIXEL'S ([patch] #135): a turning eye
+	// carried the lock with the reprojection - its history unclipped and read between texels, behind whatever turned -
+	// and carries it no more; the lock itself is still renewed below, so a thing is held again the frame the eye rests.)
 	vec2 velocity_was = imageLoad(last_velocity_buffer, ivec2(uv_reprojected * params.resolution)).xy;
 	float own_motion = length((velocity_was - velocity) * params.resolution);
-	float held = clamp(history_plain.a, 0.0, 1.0) * (1.0 - factor_screen) * (1.0 - smoothstep(0.1, 0.4, own_motion));
+	float moved = max(length(velocity * params.resolution), length(velocity_was * params.resolution));
+	float at_rest = 1.0 - smoothstep(STILL_TEXELS * 0.2, STILL_TEXELS, moved);
+	float held = clamp(history_plain.a, 0.0, 1.0) * (1.0 - factor_screen) * (1.0 - smoothstep(0.1, 0.4, own_motion)) * at_rest;
 	color_history = mix(color_history, finite_color(history_plain.rgb), held);
 	float lock = max(thin_thing(pos_group), held - 1.0 / LOCK_FRAMES);
 
@@ -467,7 +494,12 @@ vec4 temporal_antialiasing(uvec2 pos_group_top_left, uvec2 pos_group, uvec2 pos_
 		// half-way disagreement with the line's own running mean, enters at a quarter of the blend. Taken off the locked
 		// pixels - every sample at the blend's whole sixteenth - the held lattices and bars swung with the jitter's cycle:
 		// measured 11-15, the worst tiles 5.6, 7.3 and 10.4 per cent against 1.8 and 2.5 with it.)
+		// LONGSHOT [patch] #135 A MOVING PIXEL TAKES MORE OF ITS FRAME (the law above the function): the guard is a still pixel's
+		// - a moving pixel's disagreement with its history is the motion's, never a flicker - and the frame's share rises with
+		// the motion
+		steady = mix(1.0, steady, at_rest);
 		blend_factor *= steady;
+		blend_factor = max(blend_factor, mix(RPC_16, MOVING_SHARE_MOST, smoothstep(0.5, MOVING_TEXELS, moved)) * (1.0 - at_rest));
 
 		// LONGSHOT [patch] #25 THE SETTLED GAS STANDS: a layer settled by its own history on the pixels' centres (the exhaust's gas: its
 		// own motion, its own jitter undone) is kept as it stands, its share of the pixel its opacity - settled again here by the motion
