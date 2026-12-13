@@ -395,13 +395,16 @@ void SSEffects::allocate_last_frame_buffer(Ref<RenderSceneBuffersRD> p_render_bu
 	}
 }
 
+// LONGSHOT patch #136 THE SCREEN-SPACE STAGES READ THE RESOLVED FRAME: the picture the screen's indirect light and its
+// reflections sample is the colour the post-process takes (the caller runs this after the temporal resolve: the TAA's output, or
+// a temporal upscaler's at its own size - patch #32's getter), never the frame as one jitter phase drew it.
 void SSEffects::copy_internal_texture_to_last_frame(Ref<RenderSceneBuffersRD> p_render_buffers, CopyEffects &p_copy_effects) {
 	uint32_t mipmaps = p_render_buffers->get_texture_format(RB_SCOPE_SSLF, RB_LAST_FRAME).mipmaps;
 	for (uint32_t v = 0; v < p_render_buffers->get_view_count(); v++) {
 		for (uint32_t m = 0; m < mipmaps; m++) {
 			RID source;
 			if (m == 0) {
-				source = p_render_buffers->get_internal_texture(v);
+				source = p_render_buffers->get_post_process_color_layer(v);
 			} else {
 				source = p_render_buffers->get_texture_slice(RB_SCOPE_SSLF, RB_LAST_FRAME, v, m - 1);
 			}

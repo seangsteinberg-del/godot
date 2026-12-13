@@ -2566,12 +2566,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 	RD::get_singleton()->draw_command_end_label();
 
-	RD::get_singleton()->draw_command_begin_label("Copy Framebuffer for SSIL/SSR");
-	if (using_ssil || using_ssr) {
-		RENDER_TIMESTAMP("Copy Final Framebuffer (SSIL/SSR)");
-		_copy_framebuffer_to_ss_effects(rb, using_ssil, using_ssr);
-	}
-	RD::get_singleton()->draw_command_end_label();
+	// (LONGSHOT patch #136: the copy for the screen-space stages is taken after the temporal resolve, below)
 
 	{
 		RENDER_TIMESTAMP("Process Post Transparent Compositor Effects");
@@ -2665,6 +2660,19 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			RD::get_singleton()->draw_command_end_label();
 		}
 	}
+
+	// LONGSHOT patch #136 THE SCREEN-SPACE STAGES READ THE RESOLVED FRAME: the picture the next frame's screen-space indirect
+	// light and reflections sample is this frame AS THE TEMPORAL FILTER RESOLVED IT, as a studio's are (the temporal history).
+	// Upstream copied it before the resolve - one jitter phase's frame, in which a light a texel wide stands only in the phases
+	// that landed on it: at the launch site at night the pools of lamp light those stages lay on the towers came and went on the
+	// filter's sixteen-frame cycle (tests/court_lamps.gd). It is taken before the POST_TEMPORAL compositor effects: the lens and the
+	// heat shimmer are the camera's, never the scene's light.
+	RD::get_singleton()->draw_command_begin_label("Copy Framebuffer for SSIL/SSR");
+	if (using_ssil || using_ssr) {
+		RENDER_TIMESTAMP("Copy Final Framebuffer (SSIL/SSR)");
+		_copy_framebuffer_to_ss_effects(rb, using_ssil, using_ssr);
+	}
+	RD::get_singleton()->draw_command_end_label();
 
 	{
 		// LONGSHOT patch #32 THE BEND AFTER THE RESOLVE: what the temporal history must never hold - a refraction of the finished
