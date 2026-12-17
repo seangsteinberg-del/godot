@@ -29,22 +29,23 @@ Files extracted from upstream source:
 - `license.txt`
 
 
-## amd-fsr2
+## amd-fsr3
 
-- Upstream: https://github.com/GPUOpen-Effects/FidelityFX-FSR2
-- Version: 2.2.1 (1680d1edd5c034f88ebbbb793d8b88f8842cf804, 2023)
+- Upstream: https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK
+- Version: 1.1.4 (c6efa6bf7f2027b3ec94f28578bb5965eabb9e55, 2025), the FSR 3.1.4 upscaler alone
 - License: MIT
 
-Files extracted from upstream source:
+Files extracted from upstream source (LONGSHOT patch #139):
 
-- `ffx_*.cpp` and `ffx_*.h` from `src/ffx-fsr2-api`
-- `shaders` folder from `src/ffx-fsr2-api` with `ffx_*.hlsl` files excluded
+- `include/FidelityFX/host/`: the seven `ffx_*.h` the upscaler's host code names, from `sdk/include/FidelityFX/host`
+- `include/FidelityFX/gpu/`: `ffx_core*.h`, `ffx_common_types.h`, `fsr1/ffx_fsr1.h`, `spd/ffx_spd.h` and `fsr3upscaler/*.h`, from `sdk/include/FidelityFX/gpu`;
+  and beside them the passes `ffx_fsr3upscaler_*_pass.glsl`, from `sdk/src/backends/vk/shaders/fsr3upscaler`
+- `src/`: `ffx_fsr3upscaler.cpp`, `ffx_fsr3upscaler_private.h`, from `sdk/src/components/fsr3upscaler`; `ffx_object_management.*`, `ffx_assert.cpp`,
+  `ffx_message.cpp`, from `sdk/src/shared`
 - `LICENSE.txt`
 
-Patches:
-
-- `0001-build-fixes.patch` ([GH-81197](https://github.com/godotengine/godot/pull/81197))
-- `0002-godot-fsr2-options.patch` ([GH-81197](https://github.com/godotengine/godot/pull/81197))
+Changed, two words: a pass's `#version 450` is commented out (the engine's wrapper says it), and `rw_luma_history` is `rgba16f` in
+`ffx_fsr3upscaler_callbacks_glsl.h`, as the image AMD's host code makes for it.
 
 
 ## angle

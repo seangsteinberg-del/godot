@@ -117,6 +117,14 @@ def include_file_in_rd_header(filename: str, header_data: RDHeaderStruct, depth:
 
                 else:
                     included_file = os.path.relpath(os.path.dirname(filename) + "/" + includeline)
+                    # LONGSHOT patch #139: AMD's files are read as a C compiler reads them, which is how AMD builds them: a name that does
+                    # not stand beside the file that says it stands in their gpu folder (their build's include folder), and a file
+                    # named twice is read twice - their sharpening names one file in both halves of an #if
+                    if "amd-fsr3" in filename.replace("\\", "/").split("/"):
+                        if not os.path.exists(included_file):
+                            included_file = os.path.relpath("thirdparty/amd-fsr3/include/FidelityFX/gpu/" + includeline)
+                        if included_file in header_data.compute_included_files:
+                            header_data.compute_included_files.remove(included_file)
 
                 if included_file not in header_data.vertex_included_files and header_data.reading == "vertex":
                     header_data.vertex_included_files += [included_file]

@@ -15,11 +15,16 @@ if env["metal"]:
 
 thirdparty_obj = []
 
-thirdparty_dir = "#thirdparty/amd-fsr2/"
-thirdparty_sources = ["ffx_assert.cpp", "ffx_fsr2.cpp"]
+thirdparty_dir = "#thirdparty/amd-fsr3/"
+thirdparty_sources = [
+    "src/ffx_assert.cpp",
+    "src/ffx_fsr3upscaler.cpp",
+    "src/ffx_message.cpp",
+    "src/ffx_object_management.cpp",
+]
 thirdparty_sources = [thirdparty_dir + file for file in thirdparty_sources]
 
-env_effects.Prepend(CPPPATH=[thirdparty_dir])
+env_effects.Prepend(CPPPATH=[thirdparty_dir + "include", thirdparty_dir + "include/FidelityFX/gpu", thirdparty_dir + "src"])
 
 
 def areatex_builder(target, source, env):
@@ -58,10 +63,6 @@ inline constexpr const unsigned char search_tex_png[] = {{
 
 
 env.CommandNoCache("smaa_search_tex.gen.h", "#thirdparty/smaa/SearchTex.png", env.Run(searchtex_builder))
-
-# This flag doesn't actually control anything GCC specific in FSR2. It determines
-# if symbols should be exported, which is not required for Godot.
-env_effects.Append(CPPDEFINES=["FFX_GCC"])
 
 env_thirdparty = env_effects.Clone()
 env_thirdparty.disable_warnings()
