@@ -520,6 +520,7 @@ FSR3Context *FSR3Effect::create_context(Size2i p_internal_size, Size2i p_target_
 	backend.fpExecuteGpuJobs = execute_jobs_rd;
 	backend.scratchBuffer = context;
 	backend.scratchBufferSize = sizeof(FSR3Context);
+	backend.device = RD::get_singleton(); // (AMD's code asks that there be one, and hands it to nobody but the backend)
 
 	const FfxErrorCode error = ffxFsr3UpscalerContextCreate(&context->context, &description);
 	if (error != FFX_OK) {
