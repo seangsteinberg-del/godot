@@ -158,6 +158,7 @@ void RenderSceneDataRD::update_ubo(RID p_uniform_buffer, RSE::ViewportDebugDraw 
 	ubo.flags |= p_longshot_clouds ? SCENE_DATA_FLAGS_LONGSHOT_CLOUDS : 0; // LONGSHOT patch #18
 	ubo.flags |= longshot_cloud_shadow_on ? SCENE_DATA_FLAGS_LONGSHOT_CLOUD_SHADOW : 0; // LONGSHOT patch #83
 	ubo.flags |= longshot_air_on ? SCENE_DATA_FLAGS_LONGSHOT_AIR : 0; // LONGSHOT patch #130
+	ubo.flags |= longshot_see_through ? SCENE_DATA_FLAGS_LONGSHOT_SEE_THROUGH : 0; // LONGSHOT patch #138
 	memcpy(ubo.longshot_cloud_shadow, longshot_cloud_shadow_frames, sizeof(ubo.longshot_cloud_shadow));
 
 	if (p_debug_mode == RSE::VIEWPORT_DEBUG_DRAW_UNSHADED) {

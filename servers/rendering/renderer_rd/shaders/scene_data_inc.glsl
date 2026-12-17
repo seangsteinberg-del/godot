@@ -14,6 +14,7 @@
 #define SCENE_DATA_FLAGS_LONGSHOT_CLOUD_SHADOW (1 << 9) // LONGSHOT patch #83: the directional lights' shadows wear the clouds' transmittance
 #define SCENE_DATA_FLAGS_LONGSHOT_CLOUDS (1 << 8) // LONGSHOT patch #18: the transparent pass takes the clouds in front of each surface
 #define SCENE_DATA_FLAGS_LONGSHOT_AIR (1 << 10) // LONGSHOT patch #130: every material of the pass stands in the view's air
+#define SCENE_DATA_FLAGS_LONGSHOT_SEE_THROUGH (1 << 11) // LONGSHOT patch #138: the pass is the see-through one (what it draws lies over the finished picture).
 
 struct SceneData {
 	mat4 projection_matrix;

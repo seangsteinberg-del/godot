@@ -26,6 +26,16 @@
 //     r_pass  what the air passes of the surface's light;
 //     returns the air's own light toward the eye, in the frame's units (lifted).
 //
+// LONGSHOT patch #138: LIGHT UNDER WATER IS THE LIGHT'S OWN LAW - the same text says the water about the eye (the block's own numbers;
+// an eye in the air has none, and every function says so), and the scene shader lights every surface an eye under it sees through it:
+//   float longshot_seat_water_wet(vec3 p_lens)   how far under the water's top the pixel's own point of the lens stands, metres (nought
+//     or less: the pixel looks through air); p_lens the point's place across the lens in the world's axes, in half heights of the picture;
+//   float longshot_seat_water_over(vec3 p_at)    the water over a point (from the eye, the world's axes), metres (nought or less: none);
+//   vec3 longshot_seat_water_up()                the top's normal, the world's axes;
+//   vec3 longshot_seat_water_key(float p_over)   what of the sky's great light (a directional light) comes down through so much water;
+//   vec3 longshot_seat_water_sky(float p_over)   ... and of the light from every side (the ambient, a mirrored sky);
+//   vec3 longshot_seat_water_way(float p_m)      what passes over so many metres of it, any way (a lamp's light, a picture).
+//
 // A VIEW'S AIR is handed for a frame to its buffers (RenderSceneBuffersRD::set_longshot_air) before the opaque pass's set is made
 // (a compositor effect's PRE_OPAQUE callback); a view handed none draws as upstream draws.
 //
@@ -39,6 +49,6 @@ enum {
 	TABLES = 7,
 	TABLES_2D = 2,
 	BINDING_BLOCK = BINDING_FIRST + TABLES,
-	BLOCK_BYTES = 272,
+	BLOCK_BYTES = 336,
 };
 } // namespace LongshotSeatAir

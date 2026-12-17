@@ -915,6 +915,20 @@ const bool ls_prepass = false;
 // and defines longshot_seat_air. The define stands only where a text is registered (SceneShaderForwardClustered::init)
 #if defined(LONGSHOT_SEAT_AIR) && !defined(MODE_RENDER_SDF)
 #include "longshot/seat_air_inc.glsl"
+// LONGSHOT patch #138: LIGHT UNDER WATER IS THE LIGHT'S OWN LAW - what the water about the eye is to this fragment, found once where its
+// place is known (below): whether the pixel looks through water at all, how much of it stands over the fragment, and its up in the eye's axes
+#define LONGSHOT_WATER_LAMPS
+bool longshot_water_wet = false;
+float longshot_water_over = 0.0;
+vec3 longshot_water_up = vec3(0.0, 1.0, 0.0);
+// a lamp's light by its way through the water to the fragment (the whole of it, or to the top where the lamp hangs over it)
+vec3 longshot_water_lamp(vec3 p_to_lamp, float p_length) {
+	if (longshot_water_over <= 0.0) {
+		return vec3(1.0);
+	}
+	float climbs = dot(longshot_water_up, p_to_lamp);
+	return longshot_seat_water_way(climbs > longshot_water_over ? p_length * longshot_water_over / climbs : p_length);
+}
 #endif
 
 /* Varyings */
@@ -1503,6 +1517,18 @@ void fragment_shader(in SceneData scene_data) {
 	vec3 view = view_highp;
 #endif //LIGHT_VERTEX_USED
 
+#if defined(LONGSHOT_SEAT_AIR) && !defined(MODE_RENDER_SDF) && !defined(MODE_RENDER_DEPTH)
+	// LONGSHOT patch #138: LIGHT UNDER WATER IS THE LIGHT'S OWN LAW - the water over the place the fragment's light is asked at
+	if (bool(scene_data.flags & SCENE_DATA_FLAGS_LONGSHOT_AIR)) {
+		mat3 lwm = mat3(inv_view_matrix);
+		vec2 lwl = vec2((screen_uv.x * 2.0 - 1.0) * read_viewport_size.x / read_viewport_size.y, 1.0 - screen_uv.y * 2.0);
+		longshot_water_wet = longshot_seat_water_wet(lwm[0] * lwl.x + lwm[1] * lwl.y) > 0.0;
+		if (longshot_water_wet) {
+			longshot_water_over = max(longshot_seat_water_over(lwm * vertex), 0.0);
+			longshot_water_up = transpose(lwm) * longshot_seat_water_up();
+		}
+	}
+#endif
 #ifdef NORMAL_USED
 	vec3 geo_normal = normalize(normal);
 #endif // NORMAL_USED
@@ -2424,6 +2450,14 @@ void fragment_shader(in SceneData scene_data) {
 	}
 
 #endif // !AMBIENT_LIGHT_DISABLED
+#ifdef LONGSHOT_WATER_LAMPS
+	if (longshot_water_over > 0.0) {
+		// LONGSHOT patch #138: the light from every side, down through the water over the fragment
+		vec3 lws = longshot_seat_water_sky(longshot_water_over);
+		ambient_light *= lws;
+		indirect_specular_light *= lws;
+	}
+#endif
 #endif //GI !defined(MODE_RENDER_DEPTH) && !defined(MODE_UNSHADED)
 
 // LIGHTING
@@ -2868,6 +2902,14 @@ void fragment_shader(in SceneData scene_data) {
 		}
 #endif // USE_VERTEX_LIGHTING
 	}
+#ifdef LONGSHOT_WATER_LAMPS
+	if (longshot_water_over > 0.0) {
+		// LONGSHOT patch #138: the directional lights' sum, down through the water over the fragment (the lamps' are taken each by its own way)
+		vec3 lwk = longshot_seat_water_key(longshot_water_over);
+		diffuse_light *= lwk;
+		direct_specular_light *= lwk;
+	}
+#endif
 
 #ifndef USE_VERTEX_LIGHTING
 	{ //omni lights
@@ -3258,7 +3300,8 @@ void fragment_shader(in SceneData scene_data) {
 #if defined(LONGSHOT_SEAT_AIR) && !defined(MODE_RENDER_SDF) && !defined(FOG_DISABLED)
 	// LONGSHOT patch #130: THE AIR IN FRONT OF EVERY SURFACE (the note at the blended output below) - an opaque surface's two buffers:
 	// both dimmed by what the air passes, the air's own light with the diffuse
-	if (bool(scene_data.flags & SCENE_DATA_FLAGS_LONGSHOT_AIR)) {
+	// (LONGSHOT patch #138: a pixel that looks through water has no air before it; the water is laid over the finished picture)
+	if (bool(scene_data.flags & SCENE_DATA_FLAGS_LONGSHOT_AIR) && !longshot_water_wet) {
 		vec3 lap;
 		vec3 lal = longshot_air_front(inv_projection_matrix, inv_view_matrix, screen_uv, gl_FragCoord.z, scene_data.emissive_exposure_normalization, lap);
 		diffuse_buffer.rgb = diffuse_buffer.rgb * lap + lal;
@@ -3295,7 +3338,28 @@ void fragment_shader(in SceneData scene_data) {
 	// The pixel's place is the depth it is drawn at, as the clouds' stage reads it: a mesh where its fragment is, a quad set at the
 	// far plane beyond all the air. A material whose pixels are not where its triangles are (a picture marched over the whole view)
 	// disables fog and lays the air itself, by the same law.
-	if (bool(scene_data.flags & SCENE_DATA_FLAGS_LONGSHOT_AIR)) {
+	if (longshot_water_wet) {
+		// LONGSHOT patch #138: THE WATER BEFORE A SEE-THROUGH SURFACE - an eye under water. What the opaque pass drew has the water laid over it
+		// with the finished picture, the water's own light with it; what is drawn after lies over that picture, so it gives and hides only what of
+		// it is seen through the water before it. What stands over the water's top is the top's own text to show, bent as it is seen
+		if (bool(scene_data.flags & SCENE_DATA_FLAGS_LONGSHOT_SEE_THROUGH)) {
+			vec4 lwv = inv_projection_matrix * vec4(screen_uv * 2.0 - 1.0, gl_FragCoord.z, 1.0);
+			vec3 lwa = abs(lwv.w) > 1.0e-20 ? lwv.xyz / lwv.w : lwv.xyz * 1.0e20;
+			vec3 lwp = longshot_seat_water_over(mat3(inv_view_matrix) * lwa) > 0.0 ? longshot_seat_water_way(length(lwa)) : vec3(0.0);
+			float lwy = dot(lwp, vec3(0.2126, 0.7152, 0.0722));
+#if defined(LONGSHOT_BLEND_ADD) || defined(LONGSHOT_BLEND_SUB)
+			frag_color.rgb *= lwp;
+#elif defined(LONGSHOT_BLEND_MUL)
+			frag_color.rgb = mix(vec3(1.0), frag_color.rgb, lwp);
+#elif defined(LONGSHOT_BLEND_PREMUL)
+			frag_color.rgb *= lwp;
+			frag_color.a *= lwy;
+#else
+			frag_color.rgb *= lwp / max(lwy, 1.0e-6);
+			frag_color.a *= lwy;
+#endif
+		}
+	} else if (bool(scene_data.flags & SCENE_DATA_FLAGS_LONGSHOT_AIR)) {
 		vec3 lap;
 		vec3 lal = longshot_air_front(inv_projection_matrix, inv_view_matrix, screen_uv, gl_FragCoord.z, scene_data.emissive_exposure_normalization, lap);
 #if defined(LONGSHOT_BLEND_ADD) || defined(LONGSHOT_BLEND_SUB)

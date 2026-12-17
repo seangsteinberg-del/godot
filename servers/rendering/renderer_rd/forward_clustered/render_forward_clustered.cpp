@@ -2528,7 +2528,9 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	RD::get_singleton()->draw_command_begin_label("Render 3D Transparent Pass");
 
 	// LONGSHOT patch #18: the transparent pass takes the clouds in front of each surface where they were handed over this frame
+	p_render_data->scene_data->longshot_see_through = true; // LONGSHOT patch #138
 	uint32_t transparent_pass_uniform_buffer_index = _setup_environment(p_render_data, is_reflection_probe, screen_size, screen_size, p_default_bg_color, false, false, false, rb.is_valid() && rb->has_longshot_clouds());
+	p_render_data->scene_data->longshot_see_through = false;
 
 	rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_ALPHA, p_render_data, radiance_texture, samplers, transparent_pass_uniform_buffer_index, true);
 
