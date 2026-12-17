@@ -619,7 +619,10 @@ void FSR3Effect::_add_pass(uint32_t p_pass, ShaderRD *p_shader, bool p_halves, s
 			"#define FFX_FSR3UPSCALER_OPTION_LOW_RESOLUTION_MOTION_VECTORS 1\n"
 			"#define FFX_FSR3UPSCALER_OPTION_JITTERED_MOTION_VECTORS 0\n"
 			"#define FFX_FSR3UPSCALER_OPTION_INVERTED_DEPTH 1\n";
-	// (AMD builds every pass but the sharpening in half floats where the card has them)
+	// WHICH PASSES RUN IN HALF FLOATS IS AMD'S OWN TABLE (ffx_fsr3upscaler_shaderblobs.cpp): the reactivity, the shading change and the accumulation
+	// take the card's half floats; the inputs, the two pyramids and the luma's instability are given the whole-float shader whatever the card has -
+	// the pyramids' half-float road is a stub that stores nothing (ffx_fsr3upscaler_luma_pyramid.h SpdStoreH), and so built the exposure stood at
+	// its clear value, -1, and the farthest depth was never written: every frame was taken as it came, its edges inked
 	const String precision = half_floats && p_halves ? "\n#define FFX_HALF 1\n" : "\n#define FFX_HALF 0\n";
 	Vector<String> variants;
 	variants.push_back(precision + "#define FFX_FSR3UPSCALER_OPTION_APPLY_SHARPENING 0\n");
@@ -646,15 +649,15 @@ FSR3Effect::FSR3Effect() {
 	half_floats = RD::get_singleton()->has_feature(RD::SUPPORTS_HALF_FLOAT);
 
 	const wchar_t *FILTER = L"cbFSR3Upscaler";
-	_add_pass(FFX_FSR3UPSCALER_PASS_PREPARE_INPUTS, &shaders.prepare_inputs, true,
+	_add_pass(FFX_FSR3UPSCALER_PASS_PREPARE_INPUTS, &shaders.prepare_inputs, false,
 			{ { 0, L"r_input_motion_vectors" }, { 1, L"r_input_depth" }, { 2, L"r_input_color_jittered" } },
 			{ { 3, L"rw_dilated_motion_vectors" }, { 4, L"rw_dilated_depth" }, { 5, L"rw_reconstructed_previous_nearest_depth" }, { 6, L"rw_farthest_depth" }, { 7, L"rw_current_luma" } },
 			{ { 8, FILTER } });
-	_add_pass(FFX_FSR3UPSCALER_PASS_LUMA_PYRAMID, &shaders.luma_pyramid, true,
+	_add_pass(FFX_FSR3UPSCALER_PASS_LUMA_PYRAMID, &shaders.luma_pyramid, false,
 			{ { 0, L"r_current_luma" }, { 1, L"r_farthest_depth" } },
 			{ { 2, L"rw_spd_global_atomic" }, { 3, L"rw_frame_info" }, { 4, L"rw_spd_mip0" }, { 5, L"rw_spd_mip1" }, { 6, L"rw_spd_mip2" }, { 7, L"rw_spd_mip3" }, { 8, L"rw_spd_mip4" }, { 9, L"rw_spd_mip5" }, { 10, L"rw_farthest_depth_mip1" } },
 			{ { 11, FILTER }, { 12, L"cbSPD" } });
-	_add_pass(FFX_FSR3UPSCALER_PASS_SHADING_CHANGE_PYRAMID, &shaders.shading_change_pyramid, true,
+	_add_pass(FFX_FSR3UPSCALER_PASS_SHADING_CHANGE_PYRAMID, &shaders.shading_change_pyramid, false,
 			{ { 0, L"r_current_luma" }, { 1, L"r_previous_luma" }, { 2, L"r_dilated_motion_vectors" }, { 3, L"r_input_exposure" } },
 			{ { 4, L"rw_spd_global_atomic" }, { 5, L"rw_spd_mip0" }, { 6, L"rw_spd_mip1" }, { 7, L"rw_spd_mip2" }, { 8, L"rw_spd_mip3" }, { 9, L"rw_spd_mip4" }, { 10, L"rw_spd_mip5" } },
 			{ { 11, FILTER }, { 12, L"cbSPD" } });
@@ -666,7 +669,7 @@ FSR3Effect::FSR3Effect() {
 			{ { 0, L"r_reconstructed_previous_nearest_depth" }, { 1, L"r_dilated_motion_vectors" }, { 2, L"r_dilated_depth" }, { 3, L"r_reactive_mask" }, { 4, L"r_transparency_and_composition_mask" }, { 5, L"r_accumulation" }, { 6, L"r_shading_change" }, { 7, L"r_current_luma" }, { 8, L"r_input_exposure" } },
 			{ { 9, L"rw_dilated_reactive_masks" }, { 10, L"rw_new_locks" }, { 11, L"rw_accumulation" } },
 			{ { 12, FILTER } });
-	_add_pass(FFX_FSR3UPSCALER_PASS_LUMA_INSTABILITY, &shaders.luma_instability, true,
+	_add_pass(FFX_FSR3UPSCALER_PASS_LUMA_INSTABILITY, &shaders.luma_instability, false,
 			{ { 0, L"r_input_exposure" }, { 1, L"r_dilated_reactive_masks" }, { 2, L"r_dilated_motion_vectors" }, { 3, L"r_frame_info" }, { 4, L"r_luma_history" }, { 5, L"r_farthest_depth_mip1" }, { 6, L"r_current_luma" } },
 			{ { 7, L"rw_luma_history" }, { 8, L"rw_luma_instability" } },
 			{ { 9, FILTER } });
