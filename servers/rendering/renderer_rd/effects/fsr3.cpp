@@ -32,7 +32,67 @@
 
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 
+#include <FidelityFX/host/ffx_fsr3upscaler.h>
+
 #include <cwchar>
+
+namespace RendererRD {
+
+class FSR3Context {
+public:
+	static constexpr uint32_t MOST_TEXTURES = 16; // the most textures a pass reads, and the most images it writes
+	static constexpr uint32_t MOST_CONSTANTS = 3; // the constant blocks a frame stages: the filter's, the pyramid's, the sharpening's
+	static constexpr uint32_t CONSTANT_BYTES = 256; // the room of each
+	static constexpr uint32_t UBO_RING = 64; // the constant buffers in turn: a frame's passes take under twenty
+
+	// a texture the filter knows by its place in this list: its own, or one of the frame's, let go when the frame is filtered
+	struct Resource {
+		RID rid;
+		FfxResourceDescription description = {};
+		LocalVector<RID> levels; // one view a mip level, where an image of several is written a level at a time
+		bool of_the_frame = false;
+	};
+
+	struct Job {
+		FfxGpuJobType type = FFX_GPU_JOB_COMPUTE;
+		// a clear
+		FfxResourceInternal target = {};
+		Color color;
+		// a dispatch
+		uint32_t pass = 0;
+		uint32_t groups[3] = {};
+		FfxResourceInternal read[MOST_TEXTURES] = {};
+		FfxResourceInternal written[MOST_TEXTURES] = {};
+		uint32_t written_level[MOST_TEXTURES] = {};
+		FfxConstantBuffer constants[MOST_CONSTANTS] = {};
+	};
+
+	FSR3Effect *effect = nullptr;
+	LocalVector<Resource> resources;
+	LocalVector<uint32_t> free_places;
+	LocalVector<Job> jobs;
+	uint32_t staged[MOST_CONSTANTS * 2][CONSTANT_BYTES / sizeof(uint32_t)] = {};
+	uint32_t staged_next = 0;
+	RID ubo_ring[UBO_RING];
+	uint32_t ubo_next = 0;
+
+	// the three textures AMD's frame generation would share: the application's to make
+	RID dilated_depth;
+	RID dilated_motion;
+	RID previous_depth;
+
+	FfxFsr3UpscalerContext context = {};
+	bool made = false;
+
+	uint32_t place(RID p_rid, const FfxResourceDescription &p_description, bool p_of_the_frame);
+	void let_go(uint32_t p_place);
+
+	~FSR3Context();
+};
+
+static_assert(FSR3Effect::PASSES == FFX_FSR3UPSCALER_PASS_COUNT);
+
+} // namespace RendererRD
 
 using namespace RendererRD;
 
@@ -44,8 +104,6 @@ static RD::DataFormat ffx_surface_format_to_rd_format(FfxSurfaceFormat p_format)
 			return RD::DATA_FORMAT_R32G32B32A32_SFLOAT;
 		case FFX_SURFACE_FORMAT_R16G16B16A16_FLOAT:
 			return RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
-		case FFX_SURFACE_FORMAT_R16G16B16A16_UNORM:
-			return RD::DATA_FORMAT_R16G16B16A16_UNORM;
 		case FFX_SURFACE_FORMAT_R32G32_FLOAT:
 			return RD::DATA_FORMAT_R32G32_SFLOAT;
 		case FFX_SURFACE_FORMAT_R32_UINT:
@@ -87,8 +145,6 @@ static FfxSurfaceFormat rd_format_to_ffx_surface_format(RD::DataFormat p_format)
 			return FFX_SURFACE_FORMAT_R32G32B32A32_FLOAT;
 		case RD::DATA_FORMAT_R16G16B16A16_SFLOAT:
 			return FFX_SURFACE_FORMAT_R16G16B16A16_FLOAT;
-		case RD::DATA_FORMAT_R16G16B16A16_UNORM:
-			return FFX_SURFACE_FORMAT_R16G16B16A16_UNORM;
 		case RD::DATA_FORMAT_R32G32_SFLOAT:
 			return FFX_SURFACE_FORMAT_R32G32_FLOAT;
 		case RD::DATA_FORMAT_R32_UINT:
@@ -243,7 +299,8 @@ static FfxErrorCode create_resource_rd(FfxInterface *p_interface, const FfxCreat
 }
 
 static FfxErrorCode destroy_resource_rd(FfxInterface *p_interface, FfxResourceInternal p_resource, FfxUInt32 p_effect_id) {
-	// (AMD's code asks this of every identifier it has, its null one, nought, among them: what was let go already is passed by)
+	// (asked at the end alone: of every identifier AMD's code has, its null one, nought, among them, and of the place after each texture made with
+	// data - AMD's own backend keeps a copy there; here it is another of the filter's textures, which goes too. What has gone is passed by)
 	FSR3Context *context = context_of(p_interface);
 	if (p_resource.internalIndex > 0 && uint32_t(p_resource.internalIndex) < context->resources.size() && context->resources[p_resource.internalIndex].rid.is_valid()) {
 		RD::get_singleton()->free_rid(context->resources[p_resource.internalIndex].rid);
@@ -485,6 +542,10 @@ FSR3Context *FSR3Effect::create_context(Size2i p_internal_size, Size2i p_target_
 	return context;
 }
 
+void FSR3Effect::free_context(FSR3Context *p_context) {
+	memdelete(p_context);
+}
+
 static FfxResource resource_rd(RID *p_rid) {
 	FfxResource resource = {};
 	if (p_rid->is_null()) {
@@ -541,7 +602,7 @@ void FSR3Effect::upscale(const Parameters &p_params) {
 
 // -- THE PASSES: AMD's shaders, their bindings as each pass's own file numbers them ---------------------------------------------------------
 
-void FSR3Effect::_add_pass(FfxFsr3UpscalerPass p_pass, ShaderRD *p_shader, bool p_halves, std::initializer_list<Binding> p_read, std::initializer_list<Binding> p_written, std::initializer_list<Binding> p_constants) {
+void FSR3Effect::_add_pass(uint32_t p_pass, ShaderRD *p_shader, bool p_halves, std::initializer_list<Binding> p_read, std::initializer_list<Binding> p_written, std::initializer_list<Binding> p_constants) {
 	// the words AMD's own build gives its compiler (CMakeCompileFSR3UpscalerShaders.txt, CMakeShadersFSR3Upscaler.txt), and the permutation the
 	// context's flags stand for: a picture in linear light, motion at the picture's own size without the jitter, a depth of one at the eye
 	const String defines =

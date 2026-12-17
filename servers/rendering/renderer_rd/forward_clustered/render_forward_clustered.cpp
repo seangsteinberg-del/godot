@@ -129,7 +129,7 @@ void RenderForwardClustered::RenderBufferDataForwardClustered::free_data() {
 	}
 
 	if (fsr3_context) {
-		memdelete(fsr3_context);
+		RendererRD::FSR3Effect::free_context(fsr3_context);
 		fsr3_context = nullptr;
 	}
 
