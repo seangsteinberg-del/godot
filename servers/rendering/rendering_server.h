@@ -309,6 +309,11 @@ public:
 	// LONGSHOT patch #60: a surface's every level's indices in one run (the base first, then each level ascending by edge, in the surface's own
 	// width: 16 bits up to 65,536 vertices) - the combined index array an external multimesh's multi-draw reads; given before the first one
 	virtual void mesh_surface_set_level_index_data(RID p_mesh, int p_surface, const Vector<uint8_t> &p_data) = 0;
+	// LONGSHOT patch #142: THE LEVELS' INDICES LAID BY THE SERVER - every surface's combined index array made from the mesh's own index
+	// buffers on the device, and its shadow mesh's with it where that holds the same indices; no data given, nothing read back. True where
+	// every surface stands laid; false, nothing laid, where the mesh cannot be laid so (a surface without indices or with index levels of
+	// its own, a shadow mesh that is another drawing): the maker gives such a mesh's indices itself (patch #60), or draws it by its node
+	virtual bool mesh_lay_level_indices(RID p_mesh) = 0;
 	virtual RID multimesh_get_command_buffer_rd_rid(RID p_multimesh) const = 0;
 	virtual RID multimesh_get_buffer_rd_rid(RID p_multimesh) const = 0;
 	virtual Vector<float> multimesh_get_buffer(RID p_multimesh) const = 0;

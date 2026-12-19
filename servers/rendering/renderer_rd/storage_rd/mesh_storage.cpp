@@ -2269,6 +2269,56 @@ void MeshStorage::_mesh_surface_set_level_index_data(RID p_mesh, int p_surface, 
 	s->index_array_all = RD::get_singleton()->index_array_create(s->index_buffer_all, 0, total);
 }
 
+// LONGSHOT patch #142 (THE LEVELS' INDICES LAID BY THE SERVER): patch #60 has the maker GIVE a surface's indices, so the device is
+// never read for them - true of a mesh its maker built or recorded. A maker that draws meshes it did not build (the game's craft
+// pieces: any mesh a part's node carries) holds no indices, and the only way to them was the surface read back off the device, a
+// stall a mesh. A surface with NO index levels of its own needs no second buffer at all: its combined index array is its own index
+// buffer, whole - an index array over the buffer the surface already holds, made here with nothing given and nothing read. The
+// mesh's shadow mesh is laid with it where it is the same drawing (the same surfaces, the same count of indices each, no levels):
+// the depth and shadow passes draw the shadow mesh's surface by the mesh's commands. Everything is judged before anything is laid:
+// false, and nothing made, where a surface has no indices or has index levels (their first indices are the maker's to give, patch
+// #60), or the shadow mesh is another drawing.
+bool MeshStorage::_mesh_lay_level_indices(RID p_mesh) {
+	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	ERR_FAIL_NULL_V(mesh, false);
+	if (mesh->surface_count == 0) {
+		return false;
+	}
+	Mesh *shadow = mesh->shadow_mesh.is_valid() ? mesh_owner.get_or_null(mesh->shadow_mesh) : nullptr;
+	if (shadow && shadow->surface_count != mesh->surface_count) {
+		return false;
+	}
+	for (uint32_t i = 0; i < mesh->surface_count; i++) {
+		const Mesh::Surface *s = mesh->surfaces[i];
+		if (!s->index_array_all.is_valid() && (s->index_count == 0 || s->lod_count != 0 || !s->index_buffer.is_valid())) {
+			return false;
+		}
+		if (shadow) {
+			const Mesh::Surface *h = shadow->surfaces[i];
+			if (h->index_count != s->index_count || (!h->index_array_all.is_valid() && (h->lod_count != 0 || !h->index_buffer.is_valid()))) {
+				return false;
+			}
+		}
+	}
+	auto lay = [](Mesh::Surface *p_s) -> bool {
+		if (p_s->index_array_all.is_valid()) {
+			return true; // (given by its maker, or laid before)
+		}
+		p_s->level_first_index.clear();
+		p_s->level_first_index.push_back(0);
+		p_s->index_array_all = RD::get_singleton()->index_array_create(p_s->index_buffer, 0, p_s->index_count); // (a dependent of the surface's own buffer: freed with it)
+		return p_s->index_array_all.is_valid();
+	};
+	bool whole = true;
+	for (uint32_t i = 0; i < mesh->surface_count; i++) {
+		whole = lay(mesh->surfaces[i]) && whole;
+		if (shadow) {
+			whole = lay(shadow->surfaces[i]) && whole;
+		}
+	}
+	return whole;
+}
+
 // LONGSHOT patch #60 (THE EXTERNAL MULTIMESH): an indirect multimesh that draws from its maker's buffers - one instance buffer and one
 // command buffer shared with the maker's other multimeshes (a GPU-driven maker culls and levels every instance in one dispatch, writing
 // them into slices of the instance buffer and their counts into the commands). The commands stand at p_command_offset as

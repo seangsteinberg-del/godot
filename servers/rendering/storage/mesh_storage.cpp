@@ -276,6 +276,10 @@ void RendererMeshStorage::mesh_surface_set_level_index_data(RID p_mesh, int p_su
 	_mesh_surface_set_level_index_data(p_mesh, p_surface, p_data);
 }
 
+bool RendererMeshStorage::mesh_lay_level_indices(RID p_mesh) { // LONGSHOT patch #142
+	return _mesh_lay_level_indices(p_mesh);
+}
+
 RID RendererMeshStorage::multimesh_get_buffer_rd_rid(RID p_multimesh) const {
 	return _multimesh_get_buffer_rd_rid(p_multimesh);
 }

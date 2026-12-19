@@ -456,6 +456,7 @@ public:
 	FUNC2(multimesh_external_set_previous, RID, int) // LONGSHOT patch #117
 	FUNC2(multimesh_set_still, RID, bool) // LONGSHOT patch #118
 	FUNC3(mesh_surface_set_level_index_data, RID, int, const Vector<uint8_t> &) // LONGSHOT patch #60
+	FUNC1R(bool, mesh_lay_level_indices, RID) // LONGSHOT patch #142
 	FUNC1RC(RID, multimesh_get_command_buffer_rd_rid, RID)
 	FUNC1RC(RID, multimesh_get_buffer_rd_rid, RID)
 	FUNC1RC(Vector<float>, multimesh_get_buffer, RID)
