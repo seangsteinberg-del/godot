@@ -51,7 +51,9 @@ void VisualInstance3D::_update_visibility() {
 	}
 
 	bool already_visible = _is_vi_visible();
-	bool visible = is_visible_in_tree();
+	// [patch #141] A VISUAL INSTANCE ANOTHER DRAWS: the scene still calls the node visible (is_visible_in_tree, every reader of
+	// the tree), the server holds no visible instance for it and - by the test on this flag below - is sent no transform.
+	bool visible = is_visible_in_tree() && !drawn_elsewhere;
 	_set_vi_visible(visible);
 
 	// If making visible, make sure the rendering server is up to date with the transform.
@@ -63,6 +65,23 @@ void VisualInstance3D::_update_visibility() {
 	}
 
 	RS::get_singleton()->instance_set_visible(instance, visible);
+}
+
+// [patch #141] A VISUAL INSTANCE ANOTHER DRAWS (LONGSHOT_PATCHES.md): a maker that draws this node's mesh itself - the game's
+// instance arena, a craft's pieces as rows of one job in the craft's frame - says so here. The node stays the scene's own (shown
+// in the tree, walked, measured, picked by whoever reads it); its server instance stands hidden, so a moving parent costs the
+// server nothing for it. Said again with false, the instance is shown where the node now stands (_update_visibility sends the
+// transform an instance made visible needs).
+void VisualInstance3D::set_drawn_elsewhere(bool p_elsewhere) {
+	if (drawn_elsewhere == p_elsewhere) {
+		return;
+	}
+	drawn_elsewhere = p_elsewhere;
+	_update_visibility();
+}
+
+bool VisualInstance3D::is_drawn_elsewhere() const {
+	return drawn_elsewhere;
 }
 
 void VisualInstance3D::set_instance_use_identity_transform(bool p_enable) {
@@ -184,6 +203,8 @@ void VisualInstance3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_sorting_offset"), &VisualInstance3D::get_sorting_offset);
 	ClassDB::bind_method(D_METHOD("set_sorting_use_aabb_center", "enabled"), &VisualInstance3D::set_sorting_use_aabb_center);
 	ClassDB::bind_method(D_METHOD("is_sorting_use_aabb_center"), &VisualInstance3D::is_sorting_use_aabb_center);
+	ClassDB::bind_method(D_METHOD("set_drawn_elsewhere", "elsewhere"), &VisualInstance3D::set_drawn_elsewhere); // [patch #141] (a state of the run: no property, never saved)
+	ClassDB::bind_method(D_METHOD("is_drawn_elsewhere"), &VisualInstance3D::is_drawn_elsewhere);
 
 	GDVIRTUAL_BIND(_get_aabb);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "layers", PROPERTY_HINT_LAYERS_3D_RENDER), "set_layer_mask", "get_layer_mask");

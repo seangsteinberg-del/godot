@@ -44,6 +44,7 @@ class VisualInstance3D : public Node3D {
 	uint32_t layers = 1;
 	float sorting_offset = 0.0;
 	bool sorting_use_aabb_center = true;
+	bool drawn_elsewhere = false; // [patch #141] another draws this node's mesh: no visible server instance while set (never saved)
 
 protected:
 	void _update_visibility();
@@ -82,6 +83,9 @@ public:
 
 	void set_sorting_use_aabb_center(bool p_enabled);
 	bool is_sorting_use_aabb_center() const;
+
+	void set_drawn_elsewhere(bool p_elsewhere); // [patch #141] A VISUAL INSTANCE ANOTHER DRAWS
+	bool is_drawn_elsewhere() const;
 
 	VisualInstance3D();
 	~VisualInstance3D();

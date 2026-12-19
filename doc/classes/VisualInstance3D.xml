@@ -39,11 +39,24 @@
 				Returns whether or not the specified layer of the [member layers] is enabled, given a [param layer_number] between 1 and 20.
 			</description>
 		</method>
+		<method name="is_drawn_elsewhere" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] if another drawer has said it draws this node's geometry (see [method set_drawn_elsewhere]).
+			</description>
+		</method>
 		<method name="set_base">
 			<return type="void" />
 			<param index="0" name="base" type="RID" />
 			<description>
 				Sets the resource that is instantiated by this [VisualInstance3D], which changes how the engine handles the [VisualInstance3D] under the hood. Equivalent to [method RenderingServer.instance_set_base].
+			</description>
+		</method>
+		<method name="set_drawn_elsewhere">
+			<return type="void" />
+			<param index="0" name="elsewhere" type="bool" />
+			<description>
+				If [param elsewhere] is [code]true[/code], the node's instance in the [RenderingServer] is hidden and is no longer sent the node's transform, while the node itself stays visible to the scene ([method Node3D.is_visible_in_tree] is unchanged). For a drawer that draws this node's geometry itself, such as many instances through one multimesh. A state of the run: it is not saved with the scene.
 			</description>
 		</method>
 		<method name="set_layer_mask_value">
