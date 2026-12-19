@@ -156,6 +156,11 @@ uint sc_multimesh_custom_wide() {
 	return (sc_packed_1() >> 7) & 7U;
 }
 
+// texture streaming: upstream reads bit 7, which LONGSHOT patch #85 holds - the feedback's bit is 10 here (scene_shader_forward_clustered.h)
+bool sc_material_feedback() {
+	return ((sc_packed_1() >> 10) & 1U) != 0;
+}
+
 float sc_luminance_multiplier() {
 	// Not used in clustered renderer but we share some code with the mobile renderer that requires this.
 	return 1.0;
@@ -362,7 +367,8 @@ implementation_data_block;
 struct InstanceData {
 	mat3x4 transform;
 	vec4 compressed_aabb_position_pad; // Only .xyz is used. .w is padding.
-	vec4 compressed_aabb_size_pad; // Only .xyz is used. .w is padding.
+	vec3 compressed_aabb_size_pad; // Only .xyz is used. .w is padding.
+	uint material_feedback_index; // Index into the material feedback buffer.
 	vec4 uv_scale;
 	uint flags;
 	uint instance_uniforms_ofs; //base offset in global buffer for instance variables
@@ -520,6 +526,15 @@ vec3 prefiltered_dfg(float lod, float NoV) {
 vec3 get_energy_compensation(vec3 f0, float env) {
 	return 1.0 + f0 * (1.0 / env - 1.0);
 }
+
+#ifdef TEXTURE_STREAMING
+// Texture streaming material feedback buffer access
+// (upstream's binding 37: the fork's own hold 37 to 49 - the clouds, the deck's shadow, the seat's air - so the feedback takes 50)
+layout(set = 1, binding = 50, std430) buffer restrict MaterialFeedbackBuffer {
+	uint data[];
+}
+material_feedback;
+#endif
 
 /* Set 2 Skeleton & Instancing (can change per item) */
 

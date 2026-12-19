@@ -130,6 +130,7 @@ public:
 				uint32_t cluster_has_area_light : 1;
 				uint32_t use_lod_fade : 1; // LONGSHOT patch #8: this draw is one side of a dithered level fade
 				uint32_t multimesh_custom_wide : 3; // LONGSHOT patch #85: the wide custom data's count (bits 7-9; sc_multimesh_custom_wide)
+				uint32_t material_feedback : 1; // texture streaming (upstream's bit 7, which patch #85 holds here): bit 10; sc_material_feedback reads the same
 			};
 		};
 
@@ -354,6 +355,7 @@ public:
 	SceneForwardClusteredShaderRD shader;
 	ShaderCompiler compiler;
 	bool emulate_point_size = false;
+	bool depth_prepass_enabled = false;
 
 	RID default_shader;
 	RID default_material;
@@ -369,6 +371,7 @@ public:
 
 	RID default_vec4_xform_buffer;
 	RID default_vec4_xform_uniform_set;
+	RID default_material_feedback_buffer;
 
 	RID shadow_sampler;
 
