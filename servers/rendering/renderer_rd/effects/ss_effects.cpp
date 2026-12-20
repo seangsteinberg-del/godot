@@ -56,7 +56,6 @@ static _FORCE_INLINE_ void store_camera(const Projection &p_mtx, float *p_array)
 #define XE_GTAO_DEFAULT_RADIUS_MULTIPLIER (1.457f) // allows us to use different value as compared to ground truth radius to counter inherent screen space biases
 #define XE_GTAO_DEFAULT_FALLOFF_RANGE (0.615f) // distant samples contribute less
 #define XE_GTAO_DEFAULT_SAMPLE_DISTRIBUTION_POWER (2.0f) // small crevices more important than big surfaces
-#define XE_GTAO_DEFAULT_THIN_OCCLUDER_COMPENSATION (0.0f) // the new 'thickness heuristic' approach
 #define XE_GTAO_DEFAULT_DEPTH_MIP_SAMPLING_OFFSET (3.30f) // main trade-off between performance (memory bandwidth) and quality (temporal stability is the first affected, thin objects next)
 
 // From https://www.shadertoy.com/view/3tB3z3 - except we're using R2 here
@@ -1182,7 +1181,7 @@ void SSEffects::generate_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, uint32
 
 		consts.radius_multiplier = XE_GTAO_DEFAULT_RADIUS_MULTIPLIER;
 		consts.sample_distribution_power = XE_GTAO_DEFAULT_SAMPLE_DISTRIBUTION_POWER;
-		consts.thin_occluder_compensation = XE_GTAO_DEFAULT_THIN_OCCLUDER_COMPENSATION;
+		consts.thickness = p_settings.thickness; // LONGSHOT patch #149: the visibility bitmask's (xe_gtao_main.glsl)
 		consts.final_value_power = p_settings.power;
 		consts.depth_mip_sampling_offset = XE_GTAO_DEFAULT_DEPTH_MIP_SAMPLING_OFFSET;
 		// "If using TAA then set noiseIndex to frameIndex % 64 - otherwise use 0"

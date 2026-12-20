@@ -131,7 +131,8 @@ public:
 
 	struct SSAOSettings {
 		float radius = 0.5; // XeGTAO's Radius: the world (view) space size of the occlusion sphere
-		float power = 2.2; // XeGTAO's FinalValuePower
+		float power = 1.0; // a plain exponent on the final visibility (XeGTAO's FinalValuePower; the visibility bitmask needs none: one)
+		float thickness = 0.25; // LONGSHOT patch #149: the visibility bitmask's constant thickness behind a sample, in view-space units
 		bool temporal = false; // the frame has a temporal filter: the noise moves a frame (XeGTAO's NoiseIndex)
 		uint64_t frame = 0; // the frame's number (the reference's frameCounter), read where the frame has a temporal filter
 
@@ -361,7 +362,7 @@ private:
 		float denoise_blur_beta;
 
 		float sample_distribution_power;
-		float thin_occluder_compensation;
+		float thickness; // (the reference's ThinOccluderCompensation: LONGSHOT patch #149, the visibility bitmask's thickness)
 		float depth_mip_sampling_offset;
 		int32_t noise_index;
 	};

@@ -1435,12 +1435,13 @@ public:
 	PASS1(environment_set_ssr_roughness_quality, RSE::EnvironmentSSRRoughnessQuality)
 
 	// SSAO
-	PASS7(environment_set_ssao, RID, bool, float, float, float, float, float)
+	PASS8(environment_set_ssao, RID, bool, float, float, float, float, float, float)
 
 	PASS1RC(bool, environment_get_ssao_enabled, RID)
 	PASS1RC(float, environment_get_ssao_radius, RID)
 	PASS1RC(float, environment_get_ssao_intensity, RID)
 	PASS1RC(float, environment_get_ssao_power, RID)
+	PASS1RC(float, environment_get_ssao_thickness, RID)
 	PASS1RC(float, environment_get_ssao_direct_light_affect, RID)
 	PASS1RC(float, environment_get_ssao_ao_channel_affect, RID)
 

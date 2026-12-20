@@ -261,7 +261,7 @@
 		<member name="ssao_enabled" type="bool" setter="set_ssao_enabled" getter="is_ssao_enabled" default="false">
 			If [code]true[/code], the screen-space ambient occlusion effect is enabled. This darkens objects' corners and cavities to simulate ambient light not reaching the entire object as in real life. This works well for small, dynamic objects, but baked lighting or ambient occlusion textures will do a better job at displaying ambient occlusion on large static objects. Godot uses a form of SSAO called Adaptive Screen Space Ambient Occlusion which is itself a form of Horizon Based Ambient Occlusion.
 			[b]Note:[/b] SSAO is only supported in the Forward+ and Compatibility rendering methods, not Mobile.
-			[b]Note:[/b] In the Forward+ rendering method the effect is Intel's XeGTAO (ground-truth ambient occlusion: Jimenez et al. 2016). Its quality and its denoise passes are the project's: [member ProjectSettings.rendering/environment/ssao/quality] and [member ProjectSettings.rendering/environment/ssao/denoise_passes].
+			[b]Note:[/b] In the Forward+ rendering method the effect is Intel's XeGTAO pass (Jimenez et al. 2016) keeping a visibility bitmask a slice (Therrien, Levesque and Gilet 2023), so light passes behind thin things. Its quality and its denoise passes are the project's: [member ProjectSettings.rendering/environment/ssao/quality] and [member ProjectSettings.rendering/environment/ssao/denoise_passes].
 		</member>
 		<member name="ssao_intensity" type="float" setter="set_ssao_intensity" getter="get_ssao_intensity" default="2.0">
 			The screen-space ambient occlusion intensity of the Compatibility rendering method. Acts as a multiplier for its effect. A higher value results in darker occlusion.
@@ -270,11 +270,15 @@
 		<member name="ssao_light_affect" type="float" setter="set_ssao_direct_light_affect" getter="get_ssao_direct_light_affect" default="0.0">
 			The screen-space ambient occlusion intensity in direct light. In real life, ambient occlusion only applies to indirect light, which means its effects can't be seen in direct light. Values higher than [code]0[/code] will make the SSAO effect visible in direct light.
 		</member>
-		<member name="ssao_power" type="float" setter="set_ssao_power" getter="get_ssao_power" default="2.2">
-			The power the final visibility is raised to (XeGTAO's final value power). A higher value results in darker occlusion with a sharper falloff.
+		<member name="ssao_power" type="float" setter="set_ssao_power" getter="get_ssao_power" default="1.0">
+			The power the final visibility is raised to. A higher value results in darker occlusion with a sharper falloff. At [code]1.0[/code] the term is the method's own.
 		</member>
 		<member name="ssao_radius" type="float" setter="set_ssao_radius" getter="get_ssao_radius" default="0.5">
 			The world-space size, in meters, of the sphere within which surfaces occlude each other (XeGTAO's effect radius). Higher values result in occlusion over a greater distance.
+		</member>
+		<member name="ssao_thickness" type="float" setter="set_ssao_thickness" getter="get_ssao_thickness" default="0.25">
+			How thick, in meters, a thing is taken to be behind the surface the depth buffer shows (the visibility bitmask's constant thickness). Light passes behind anything thinner: lower values keep thin things from darkening what is behind them, higher values make every occluder count as solid.
+			[b]Note:[/b] Only the Forward+ rendering method reads it.
 		</member>
 		<member name="ssil_enabled" type="bool" setter="set_ssil_enabled" getter="is_ssil_enabled" default="false">
 			If [code]true[/code], the screen-space indirect lighting effect is enabled. Screen space indirect lighting is a form of indirect lighting that allows diffuse light to bounce between nearby objects. Screen-space indirect lighting works very similarly to screen-space ambient occlusion, in that it only affects a limited range. It is intended to be used along with a form of proper global illumination like SDFGI or [VoxelGI]. Screen-space indirect lighting is not affected by individual light's [member Light3D.light_indirect_energy].

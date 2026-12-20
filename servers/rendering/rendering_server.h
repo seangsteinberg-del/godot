@@ -714,7 +714,7 @@ public:
 
 	virtual void environment_set_ssr_roughness_quality(RSE::EnvironmentSSRRoughnessQuality p_quality) = 0;
 
-	virtual void environment_set_ssao(RID p_env, bool p_enable, float p_radius, float p_intensity, float p_power, float p_light_affect, float p_ao_channel_affect) = 0;
+	virtual void environment_set_ssao(RID p_env, bool p_enable, float p_radius, float p_intensity, float p_power, float p_thickness, float p_light_affect, float p_ao_channel_affect) = 0;
 
 	virtual void environment_set_ssao_quality(RSE::EnvironmentSSAOQuality p_quality, int p_denoise_passes) = 0;
 

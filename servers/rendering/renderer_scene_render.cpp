@@ -606,8 +606,8 @@ float RendererSceneRender::environment_get_ssr_depth_tolerance(RID p_env) const 
 
 // SSAO
 
-void RendererSceneRender::environment_set_ssao(RID p_env, bool p_enable, float p_radius, float p_intensity, float p_power, float p_light_affect, float p_ao_channel_affect) {
-	environment_storage.environment_set_ssao(p_env, p_enable, p_radius, p_intensity, p_power, p_light_affect, p_ao_channel_affect);
+void RendererSceneRender::environment_set_ssao(RID p_env, bool p_enable, float p_radius, float p_intensity, float p_power, float p_thickness, float p_light_affect, float p_ao_channel_affect) {
+	environment_storage.environment_set_ssao(p_env, p_enable, p_radius, p_intensity, p_power, p_thickness, p_light_affect, p_ao_channel_affect);
 }
 
 bool RendererSceneRender::environment_get_ssao_enabled(RID p_env) const {
@@ -624,6 +624,10 @@ float RendererSceneRender::environment_get_ssao_intensity(RID p_env) const {
 
 float RendererSceneRender::environment_get_ssao_power(RID p_env) const {
 	return environment_storage.environment_get_ssao_power(p_env);
+}
+
+float RendererSceneRender::environment_get_ssao_thickness(RID p_env) const {
+	return environment_storage.environment_get_ssao_thickness(p_env);
 }
 
 float RendererSceneRender::environment_get_ssao_direct_light_affect(RID p_env) const {

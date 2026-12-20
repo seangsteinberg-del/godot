@@ -169,8 +169,9 @@ Files: servers/rendering/renderer_rd/shaders/effects/xe_gtao_denoise.glsl
  servers/rendering/renderer_rd/shaders/effects/xe_gtao_inc.glsl
  servers/rendering/renderer_rd/shaders/effects/xe_gtao_main.glsl
  servers/rendering/renderer_rd/shaders/effects/xe_gtao_prefilter_depths.glsl
-Comment: Intel XeGTAO
+Comment: Intel XeGTAO, with the visibility bitmask of Therrien, Levesque and Gilet (xe_gtao_main.glsl: SSRT3)
 Copyright: 2016-2021, Intel Corporation
+ 2024, CDRIN
 License: Expat
 
 Files: servers/rendering/renderer_rd/shaders/effects/taa_resolve.glsl

@@ -4,9 +4,19 @@
 // SPDX-License-Identifier: MIT
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // XeGTAO's second pass (XeGTAO.hlsli XeGTAO_MainPass; vaGTAO.hlsl CSGTAOLow, CSGTAOMedium, CSGTAOHigh, CSGTAOUltra): the
-// horizon search of "Algorithm 1" of Jimenez et al. 2016. A version of this text is one quality level: its slices and its
+// slices and steps of "Algorithm 1" of Jimenez et al. 2016. A version of this text is one quality level: its slices and its
 // steps a slice (XE_GTAO_SLICE_COUNT, XE_GTAO_STEPS_PER_SLICE), the reference's own four pairs.
 // See xe_gtao_inc.glsl for the source and the conversion's record.
+//
+// WHAT A SLICE KEEPS IS THE VISIBILITY BITMASK'S (LONGSHOT patch #149): "Screen Space Indirect Lighting with Visibility
+// Bitmask", Therrien, Levesque and Gilet 2023 (https://arxiv.org/abs/2301.11376) - "a rendering technique based on GTAO that
+// replaces the two horizon angles by a bit field representing the binary state (occluded / un-occluded) of N sectors uniformly
+// distributed around the hemisphere slice. It allows light to pass behind surfaces of constant thickness". The lines are its
+// authors' own, published for exactly this change of a GTAO loop ("SSAO using Visibility Bitmasks", Olivier Therrien,
+// https://cdrinmatane.github.io/posts/ssaovb-code/; their SSRT3: MIT License, Copyright (c) 2024 CDRIN): UpdateSectors, the
+// front and back horizons of a sample, the count of occluded sectors. GTAO's two horizons, its falloff and its arc integral
+// leave ("we don't need to apply any falloff! The constant thickness and the bitmask is enough"); XeGTAO's slices, steps,
+// noise, sample distribution, depth levels, edges and denoise stand as they were.
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 #[compute]
@@ -54,6 +64,31 @@ void XeGTAO_OutputWorkingTerm(const ivec2 pixCoord, float visibility) {
 	imageStore(g_outWorkingAOTerm, pixCoord, vec4(visibility));
 }
 
+// THE VISIBILITY BITMASK (Therrien, Levesque and Gilet 2023; the authors' own lines - see this file's head)
+#define SECTOR_COUNT 32
+
+uint UpdateSectors(float minHorizon, float maxHorizon, uint globalOccludedBitfield) {
+	uint startHorizonInt = uint(minHorizon * SECTOR_COUNT);
+	uint angleHorizonInt = uint(ceil((maxHorizon - minHorizon) * SECTOR_COUNT));
+	uint angleHorizonBitfield = angleHorizonInt > 0u ? (0xFFFFFFFFu >> (SECTOR_COUNT - angleHorizonInt)) : 0u;
+	uint currentOccludedBitfield = angleHorizonBitfield << startHorizonInt;
+	return globalOccludedBitfield | currentOccludedBitfield;
+}
+
+// (the body of the authors' HorizonLoop under VISIBILITY_BITMASK, for one sample; N is the slice's angle from the view vector to the projected normal)
+uint ProcessSample(vec3 deltaPos, vec3 V, float samplingDirection, float N, uint globalOccludedBitfield) {
+	vec2 frontBackHorizon;
+	vec3 deltaPosBackface = deltaPos - V * consts.Thickness;
+	// Project sample onto the unit circle and compute the angle relative to V
+	frontBackHorizon = vec2(dot(normalize(deltaPos), V), dot(normalize(deltaPosBackface), V));
+	frontBackHorizon = vec2(XeGTAO_FastACos(frontBackHorizon.x), XeGTAO_FastACos(frontBackHorizon.y));
+	// Shift sample from V to normal, clamp in [0..1]
+	frontBackHorizon = saturate(((samplingDirection * -frontBackHorizon) - N + XE_GTAO_PI_HALF) / XE_GTAO_PI);
+	// Sampling direction inverts min/max angles
+	frontBackHorizon = samplingDirection >= 0.0 ? frontBackHorizon.yx : frontBackHorizon.xy;
+	return UpdateSectors(frontBackHorizon.x, frontBackHorizon.y, globalOccludedBitfield);
+}
+
 void XeGTAO_MainPass(const ivec2 pixCoord, const float sliceCount, const float stepsPerSlice, const vec2 localNoise, vec3 viewspaceNormal) {
 	vec2 normalizedScreenPos = (vec2(pixCoord) + vec2(0.5)) * consts.ViewportPixelSize;
 
@@ -85,20 +120,12 @@ void XeGTAO_MainPass(const ivec2 pixCoord, const float sliceCount, const float s
 #if XE_GTAO_USE_DEFAULT_CONSTANTS != 0
 	const float effectRadius = consts.EffectRadius * XE_GTAO_DEFAULT_RADIUS_MULTIPLIER;
 	const float sampleDistributionPower = XE_GTAO_DEFAULT_SAMPLE_DISTRIBUTION_POWER;
-	const float thinOccluderCompensation = XE_GTAO_DEFAULT_THIN_OCCLUDER_COMPENSATION;
-	const float falloffRange = XE_GTAO_DEFAULT_FALLOFF_RANGE * effectRadius;
 #else
 	const float effectRadius = consts.EffectRadius * consts.RadiusMultiplier;
 	const float sampleDistributionPower = consts.SampleDistributionPower;
-	const float thinOccluderCompensation = consts.ThinOccluderCompensation;
-	const float falloffRange = consts.EffectFalloffRange * effectRadius;
 #endif
 
-	const float falloffFrom = effectRadius * (1.0 - consts.EffectFalloffRange);
-
-	// fadeout precompute optimisation
-	const float falloffMul = -1.0 / (falloffRange);
-	const float falloffAdd = falloffFrom / (falloffRange) + 1.0;
+	// (the visibility bitmask needs no falloff: XeGTAO's falloff range, its fadeout terms and its thin occluder compensation are not read here)
 
 	float visibility = 0.0;
 
@@ -153,19 +180,14 @@ void XeGTAO_MainPass(const ivec2 pixCoord, const float sliceCount, const float s
 			float signNorm = sign(dot(orthoDirectionVec, projectedNormalVec));
 
 			// line 14 from the paper
-			float projectedNormalVecLength = length(projectedNormalVec);
+			const float projectedNormalVecLength = length(projectedNormalVec);
 			float cosNorm = saturate(dot(projectedNormalVec, viewVec) / projectedNormalVecLength);
 
 			// line 15 from the paper
 			float n = signNorm * XeGTAO_FastACos(cosNorm);
 
-			// this is a lower weight target; not using -1 as in the original paper because it is under horizon, so a 'weight' has different meaning based on the normal
-			const float lowHorizonCos0 = cos(n + XE_GTAO_PI_HALF);
-			const float lowHorizonCos1 = cos(n - XE_GTAO_PI_HALF);
-
-			// lines 17, 18 from the paper, manually unrolled the 'side' loop
-			float horizonCos0 = lowHorizonCos0; //-1;
-			float horizonCos1 = lowHorizonCos1; //-1;
+			// (the visibility bitmask: the slice's occluded sectors, in the place of GTAO's two horizons)
+			uint globalOccludedBitfield = 0u;
 
 			// (the reference's `step`: a built-in function's name in this language)
 			for (float sliceStep = 0.0; sliceStep < stepsPerSlice; sliceStep++) {
@@ -204,63 +226,16 @@ void XeGTAO_MainPass(const ivec2 pixCoord, const float sliceCount, const float s
 
 				vec3 sampleDelta0 = (samplePos0 - pixCenterPos); // using lpfloat for sampleDelta causes precision issues
 				vec3 sampleDelta1 = (samplePos1 - pixCenterPos); // using lpfloat for sampleDelta causes precision issues
-				float sampleDist0 = length(sampleDelta0);
-				float sampleDist1 = length(sampleDelta1);
 
-				// approx lines 23, 24 from the paper, unrolled
-				vec3 sampleHorizonVec0 = sampleDelta0 / sampleDist0;
-				vec3 sampleHorizonVec1 = sampleDelta1 / sampleDist1;
-
-				// any sample out of radius should be discarded - also use fallof range for smooth transitions; this is a modified idea from "4.3 Implementation details, Bounding the sampling area"
-#if XE_GTAO_USE_DEFAULT_CONSTANTS != 0 && XE_GTAO_DEFAULT_THIN_OBJECT_HEURISTIC == 0
-				float weight0 = saturate(sampleDist0 * falloffMul + falloffAdd);
-				float weight1 = saturate(sampleDist1 * falloffMul + falloffAdd);
-#else
-				// this is our own thickness heuristic that relies on sooner discarding samples behind the center
-				float falloffBase0 = length(vec3(sampleDelta0.x, sampleDelta0.y, sampleDelta0.z * (1.0 + thinOccluderCompensation)));
-				float falloffBase1 = length(vec3(sampleDelta1.x, sampleDelta1.y, sampleDelta1.z * (1.0 + thinOccluderCompensation)));
-				float weight0 = saturate(falloffBase0 * falloffMul + falloffAdd);
-				float weight1 = saturate(falloffBase1 * falloffMul + falloffAdd);
-#endif
-
-				// sample horizon cos
-				float shc0 = dot(sampleHorizonVec0, viewVec);
-				float shc1 = dot(sampleHorizonVec1, viewVec);
-
-				// discard unwanted samples
-				shc0 = mix(lowHorizonCos0, shc0, weight0); // this would be more correct but too expensive: cos(lerp( acos(lowHorizonCos0), acos(shc0), weight0 ));
-				shc1 = mix(lowHorizonCos1, shc1, weight1); // this would be more correct but too expensive: cos(lerp( acos(lowHorizonCos1), acos(shc1), weight1 ));
-
-				// thickness heuristic - see "4.3 Implementation details, Height-field assumption considerations"
-#if 0 // (disabled, not used) this should match the paper
-				float newhorizonCos0 = max(horizonCos0, shc0);
-				float newhorizonCos1 = max(horizonCos1, shc1);
-				horizonCos0 = (horizonCos0 > shc0) ? (mix(newhorizonCos0, shc0, thinOccluderCompensation)) : (newhorizonCos0);
-				horizonCos1 = (horizonCos1 > shc1) ? (mix(newhorizonCos1, shc1, thinOccluderCompensation)) : (newhorizonCos1);
-#elif 0 // (disabled, not used) this is slightly different from the paper but cheaper and provides very similar results
-				horizonCos0 = mix(max(horizonCos0, shc0), shc0, thinOccluderCompensation);
-				horizonCos1 = mix(max(horizonCos1, shc1), shc1, thinOccluderCompensation);
-#else // this is a version where thicknessHeuristic is completely disabled
-				horizonCos0 = max(horizonCos0, shc0);
-				horizonCos1 = max(horizonCos1, shc1);
-#endif
+				// (the visibility bitmask: each sample marks the sectors between its front face and its back face, a constant
+				// thickness behind it - the sample towards +omega is the positive side of the slice, the authors' direction -1)
+				globalOccludedBitfield = ProcessSample(sampleDelta0, viewVec, -1.0, n, globalOccludedBitfield);
+				globalOccludedBitfield = ProcessSample(sampleDelta1, viewVec, 1.0, n, globalOccludedBitfield);
 			}
 
-#if 1 // I can't figure out the slight overdarkening on high slopes, so I'm adding this fudge - in the training set, 0.05 is close (PSNR 21.34) to disabled (PSNR 21.45)
-			projectedNormalVecLength = mix(projectedNormalVecLength, 1.0, 0.05);
-#endif
-
-			// line ~27, unrolled
-			float h0 = -XeGTAO_FastACos(horizonCos1);
-			float h1 = XeGTAO_FastACos(horizonCos0);
-#if 0 // we can skip clamping for a tiny little bit more performance
-			h0 = n + clamp(h0 - n, -XE_GTAO_PI_HALF, XE_GTAO_PI_HALF);
-			h1 = n + clamp(h1 - n, -XE_GTAO_PI_HALF, XE_GTAO_PI_HALF);
-#endif
-			float iarc0 = (cosNorm + 2.0 * h0 * sin(n) - cos(2.0 * h0 - n)) / 4.0;
-			float iarc1 = (cosNorm + 2.0 * h1 * sin(n) - cos(2.0 * h1 - n)) / 4.0;
-			float localVisibility = projectedNormalVecLength * (iarc0 + iarc1);
-			visibility += localVisibility;
+			// "We can then compute the integral by counting the number of occluded sectors and dividing by the total amount of
+			// sectors. Note that we do not take the cosine weight into account in this case."
+			visibility += 1.0 - float(bitCount(globalOccludedBitfield)) / float(SECTOR_COUNT);
 		}
 		visibility /= sliceCount;
 		visibility = pow(visibility, consts.FinalValuePower);

@@ -35,7 +35,9 @@
 #define XE_GTAO_DEFAULT_FINAL_VALUE_POWER (2.2) // modifies the final ambient occlusion value using power function - this allows some of the above heuristics to do different things
 #define XE_GTAO_DEFAULT_DEPTH_MIP_SAMPLING_OFFSET (3.30) // main trade-off between performance (memory bandwidth) and quality (temporal stability is the first affected, thin objects next)
 
-#define XE_GTAO_OCCLUSION_TERM_SCALE (1.5) // for packing in UNORM (because raw, pre-denoised occlusion term can overshoot 1 but will later average out to 1)
+// (XeGTAO's own is 1.5: "for packing in UNORM (because raw, pre-denoised occlusion term can overshoot 1 but will later average out
+// to 1)". The visibility bitmask's term (LONGSHOT patch #149, xe_gtao_main.glsl) is a share of sectors and cannot overshoot: one)
+#define XE_GTAO_OCCLUSION_TERM_SCALE (1.0)
 
 #define XE_GTAO_PI (3.1415926535897932384626433832795)
 #define XE_GTAO_PI_HALF (1.5707963267948966192313216916398)
@@ -63,7 +65,7 @@ layout(push_constant, std430) uniform GTAOConstants {
 	float DenoiseBlurBeta;
 
 	float SampleDistributionPower;
-	float ThinOccluderCompensation;
+	float Thickness; // LONGSHOT patch #149 (the reference's ThinOccluderCompensation, which its default path never read): the visibility bitmask's constant thickness behind a sample, in view-space units
 	float DepthMIPSamplingOffset;
 	int NoiseIndex; // frameIndex % 64 if using TAA or 0 otherwise
 }

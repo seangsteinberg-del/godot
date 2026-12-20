@@ -712,7 +712,7 @@ float RendererEnvironmentStorage::environment_get_ssr_depth_tolerance(RID p_env)
 
 // SSAO
 
-void RendererEnvironmentStorage::environment_set_ssao(RID p_env, bool p_enable, float p_radius, float p_intensity, float p_power, float p_light_affect, float p_ao_channel_affect) {
+void RendererEnvironmentStorage::environment_set_ssao(RID p_env, bool p_enable, float p_radius, float p_intensity, float p_power, float p_thickness, float p_light_affect, float p_ao_channel_affect) {
 	Environment *env = environment_owner.get_or_null(p_env);
 	ERR_FAIL_NULL(env);
 #ifdef DEBUG_ENABLED
@@ -724,6 +724,7 @@ void RendererEnvironmentStorage::environment_set_ssao(RID p_env, bool p_enable, 
 	env->ssao_radius = p_radius;
 	env->ssao_intensity = p_intensity;
 	env->ssao_power = p_power;
+	env->ssao_thickness = p_thickness;
 	env->ssao_direct_light_affect = p_light_affect;
 	env->ssao_ao_channel_affect = p_ao_channel_affect;
 }
@@ -748,8 +749,14 @@ float RendererEnvironmentStorage::environment_get_ssao_intensity(RID p_env) cons
 
 float RendererEnvironmentStorage::environment_get_ssao_power(RID p_env) const {
 	Environment *env = environment_owner.get_or_null(p_env);
-	ERR_FAIL_NULL_V(env, 2.2);
+	ERR_FAIL_NULL_V(env, 1.0);
 	return env->ssao_power;
+}
+
+float RendererEnvironmentStorage::environment_get_ssao_thickness(RID p_env) const {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL_V(env, 0.25);
+	return env->ssao_thickness;
 }
 
 float RendererEnvironmentStorage::environment_get_ssao_direct_light_affect(RID p_env) const {

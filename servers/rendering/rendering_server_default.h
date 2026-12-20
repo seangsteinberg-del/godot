@@ -876,7 +876,7 @@ public:
 	FUNC1(environment_set_ssr_half_size, bool)
 	FUNC1(environment_set_ssr_roughness_quality, RSE::EnvironmentSSRRoughnessQuality)
 
-	FUNC7(environment_set_ssao, RID, bool, float, float, float, float, float)
+	FUNC8(environment_set_ssao, RID, bool, float, float, float, float, float, float)
 	FUNC2(environment_set_ssao_quality, RSE::EnvironmentSSAOQuality, int)
 
 	FUNC6(environment_set_ssil, RID, bool, float, float, float, float)
