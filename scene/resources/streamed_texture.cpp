@@ -109,7 +109,11 @@ void StreamedTexture2D::texture_reload(uint8_t p_mip_level) {
 		return;
 	}
 
-	RenderingServer::get_singleton()->texture_set_path(new_texture, path_to_file);
+	// THE STREAMED PICTURE KEEPS ITS NAME (longshot patch #143): the device's census names an asset's texture by its path (patch
+	// #33), and a texture made anew at a change of level was named by its imported file - so a streamed picture left its family
+	// (assets/parts, assets/plants) in every count of the card's memory at its first change. It is named by the resource it is
+	const String own_path = get_path();
+	RenderingServer::get_singleton()->texture_set_path(new_texture, own_path.is_resource_file() ? own_path : path_to_file);
 	RS::get_singleton()->texture_replace_compatible(texture, new_texture);
 
 #ifdef MODULE_TEXTURE_STREAMING_ENABLED
@@ -355,7 +359,12 @@ Error StreamedTexture2D::_load_internal(const String &p_path, bool p_load_settin
 	ERR_FAIL_COND_V(err != OK, err);
 
 	RID new_texture = RS::get_singleton()->texture_2d_create(load_data.image);
-	RenderingServer::get_singleton()->texture_set_path(new_texture, p_path);
+	{
+		// THE STREAMED PICTURE KEEPS ITS NAME (longshot patch #143): by the resource's own path once the loader has given it one
+		// (a first load has none yet: the loader names the texture after it, set_path)
+		const String own_path = get_path();
+		RenderingServer::get_singleton()->texture_set_path(new_texture, own_path.is_resource_file() ? own_path : p_path);
+	}
 	path_to_file = p_path;
 
 	if (texture.is_valid()) {

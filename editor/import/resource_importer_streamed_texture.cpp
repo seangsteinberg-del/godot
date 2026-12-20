@@ -33,6 +33,7 @@
 #include "core/io/config_file.h"
 #include "core/io/image_loader.h"
 #include "editor/file_system/editor_file_system.h"
+#include "editor/import/resource_importer_texture.h" // THE STREAMED PICTURE IS THE SAME PICTURE (longshot patch #143): the fidelity measure
 #include "editor/import/resource_importer_texture_settings.h"
 #include "scene/resources/streamed_texture.h"
 
@@ -89,6 +90,12 @@ void ResourceImporterStreamedTexture::get_import_options(const String &p_path, L
 	r_options->push_back(ImportOption(PropertyInfo(Variant::INT, "compress/normal_map", PROPERTY_HINT_ENUM, "Detect,Enable,Disabled"), 0));
 	r_options->push_back(ImportOption(PropertyInfo(Variant::INT, "compress/channel_pack", PROPERTY_HINT_ENUM, "sRGB Friendly,Optimized"), 0));
 
+	// THE STREAMED PICTURE IS THE SAME PICTURE (longshot patch #143): the two words of the texture importer that decide a picture's
+	// texels and that this importer came without - the floor under the high-quality codec (patch #56) and the alpha border's fix -
+	// with the texture importer's own defaults, so a picture turned from that importer to this one is stored as it was
+	r_options->push_back(ImportOption(PropertyInfo(Variant::FLOAT, "compress/fidelity_floor_db", PROPERTY_HINT_RANGE, "0,60,0.5"), 40.0));
+	r_options->push_back(ImportOption(PropertyInfo(Variant::BOOL, "process/fix_alpha_border"), true));
+
 	r_options->push_back(ImportOption(PropertyInfo(Variant::INT, "roughness/mode", PROPERTY_HINT_ENUM, "Detect,Disabled,Red,Green,Blue,Alpha,Gray"), 0));
 	r_options->push_back(ImportOption(PropertyInfo(Variant::STRING, "roughness/src_normal", PROPERTY_HINT_FILE, "*.bmp,*.exr,*.jpeg,*.jpg,*.hdr,*.png,*.svg,*.tga,*.webp"), ""));
 
@@ -98,6 +105,27 @@ void ResourceImporterStreamedTexture::get_import_options(const String &p_path, L
 
 bool ResourceImporterStreamedTexture::get_option_visibility(const String &p_path, const String &p_option, const HashMap<StringName, Variant> &p_options) const {
 	return true;
+}
+
+// THE STREAMED PICTURE IS THE SAME PICTURE (longshot patch #143; the texture importer's patch #56, THE PICTURE SHIPS COMPRESSED ONLY
+// WITHIN THE EYE'S STEP): the compressed picture, or - where it reads under the floor against its source as the device sees it - the
+// picture WHOLE with its smaller levels, stored in the same file (the loader reads the file's own format) and said in the import's
+// log in the texture importer's own words. A three-channel picture is stored with a fourth: the card holds it so, and a streamed
+// texture is made anew at every change of its level, so the widening is paid once here and not at each
+static Ref<Image> _within_the_floor(const Ref<Image> &p_source, const Ref<Image> &p_compressed, float p_floor_db, const String &p_name) {
+	if (!(p_floor_db > 0.0f) || p_source->get_format() >= Image::FORMAT_RF) {
+		return p_compressed;
+	}
+	const float db = ResourceImporterTexture::fidelity_db(p_source, p_compressed);
+	if (db >= p_floor_db) {
+		return p_compressed;
+	}
+	print_line(vformat("[import] %s kept lossless: compressed it reads %.1f dB, under the %.0f dB floor (%dx%d)", p_name, db, p_floor_db, p_source->get_width(), p_source->get_height()));
+	Ref<Image> whole = p_source->duplicate();
+	if (whole->get_format() == Image::FORMAT_RGB8) {
+		whole->convert(Image::FORMAT_RGBA8);
+	}
+	return whole;
 }
 
 Error ResourceImporterStreamedTexture::import(ResourceUID::ID p_source_id, const String &p_source_file, const String &p_save_path, const HashMap<StringName, Variant> &p_options, List<String> *r_platform_variants, List<String> *r_gen_files, Variant *r_metadata) {
@@ -113,10 +141,17 @@ Error ResourceImporterStreamedTexture::import(ResourceUID::ID p_source_id, const
 	const int hdr_compression = p_options.has("compress/hdr_compression") ? int(p_options["compress/hdr_compression"]) : 1;
 	const int pack_channels = p_options.has("compress/channel_pack") ? int(p_options["compress/channel_pack"]) : 0;
 	const bool srgb_friendly_pack = pack_channels == 0;
+	// THE STREAMED PICTURE IS THE SAME PICTURE (longshot patch #143): the floor governs the high-quality codec, as in the texture
+	// importer (patch #56); the alpha border is fixed where the import says so, before the smaller levels are made of it
+	const float fidelity_floor = (high_quality && p_options.has("compress/fidelity_floor_db")) ? float(p_options["compress/fidelity_floor_db"]) : 0.0f;
+	const bool fix_alpha_border = p_options.has("process/fix_alpha_border") && bool(p_options["process/fix_alpha_border"]);
 
 	Image::CompressSource comp_source = srgb_friendly_pack ? Image::COMPRESS_SOURCE_SRGB : Image::COMPRESS_SOURCE_GENERIC;
 
 	err = ImageLoader::load_image(p_source_file, image);
+	if (err == OK && fix_alpha_border) {
+		image->fix_alpha_edges();
+	}
 
 	// Roughness.
 	const int roughness = p_options["roughness/mode"];
@@ -225,6 +260,7 @@ Error ResourceImporterStreamedTexture::import(ResourceUID::ID p_source_id, const
 			}
 			Ref<Image> image_s3tc_bptc = image->duplicate();
 			image_s3tc_bptc->compress_from_channels(image_compress_mode, used_channels);
+			image_s3tc_bptc = _within_the_floor(image, image_s3tc_bptc, fidelity_floor, p_source_file.get_file());
 			Error err_s3tc = StreamedTexture2D::_save_data(p_save_path + "." + image_compress_format + ".stex", image_s3tc_bptc, save_flags, streaming_min, streaming_max);
 			ERR_FAIL_COND_V_MSG(err_s3tc != OK, err_s3tc, "Failed to save S3TC/BPTC streamed texture.");
 			if (err_s3tc == OK) {
@@ -245,6 +281,7 @@ Error ResourceImporterStreamedTexture::import(ResourceUID::ID p_source_id, const
 			}
 			Ref<Image> image_etc2_astc = image->duplicate();
 			image_etc2_astc->compress_from_channels(image_compress_mode, used_channels);
+			image_etc2_astc = _within_the_floor(image, image_etc2_astc, fidelity_floor, p_source_file.get_file());
 			Error err_etc2 = StreamedTexture2D::_save_data(p_save_path + "." + image_compress_format + ".stex", image_etc2_astc, save_flags, streaming_min, streaming_max);
 			ERR_FAIL_COND_V_MSG(err_etc2 != OK, err_etc2, "Failed to save ETC2/ASTC streamed texture.");
 			if (err_etc2 == OK) {
