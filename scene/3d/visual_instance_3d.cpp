@@ -149,6 +149,7 @@ RID VisualInstance3D::get_instance() const {
 void VisualInstance3D::set_layer_mask(uint32_t p_mask) {
 	layers = p_mask;
 	RenderingServer::get_singleton()->instance_set_layer_mask(instance, p_mask);
+	_watched_say(WATCHED_DRAWN); // [patch #144]
 }
 
 uint32_t VisualInstance3D::get_layer_mask() const {
@@ -245,6 +246,7 @@ void GeometryInstance3D::set_material_override(const Ref<Material> &p_material) 
 		material_override->connect(CoreStringName(property_list_changed), callable_mp((Object *)this, &Object::notify_property_list_changed));
 	}
 	RS::get_singleton()->instance_geometry_set_material_override(get_instance(), p_material.is_valid() ? p_material->get_rid() : RID());
+	_watched_say(WATCHED_DRAWN); // [patch #144]
 }
 
 Ref<Material> GeometryInstance3D::get_material_override() const {
@@ -254,6 +256,7 @@ Ref<Material> GeometryInstance3D::get_material_override() const {
 void GeometryInstance3D::set_material_overlay(const Ref<Material> &p_material) {
 	material_overlay = p_material;
 	RS::get_singleton()->instance_geometry_set_material_overlay(get_instance(), p_material.is_valid() ? p_material->get_rid() : RID());
+	_watched_say(WATCHED_DRAWN); // [patch #144]
 }
 
 Ref<Material> GeometryInstance3D::get_material_overlay() const {
@@ -264,6 +267,7 @@ void GeometryInstance3D::set_transparency(float p_transparency) {
 	transparency = CLAMP(p_transparency, 0.0f, 1.0f);
 	RS::get_singleton()->instance_geometry_set_transparency(get_instance(), transparency);
 	update_configuration_warnings();
+	_watched_say(WATCHED_DRAWN); // [patch #144]
 }
 
 float GeometryInstance3D::get_transparency() const {
@@ -274,6 +278,7 @@ void GeometryInstance3D::set_visibility_range_begin(float p_dist) {
 	visibility_range_begin = p_dist;
 	RS::get_singleton()->instance_geometry_set_visibility_range(get_instance(), visibility_range_begin, visibility_range_end, visibility_range_begin_margin, visibility_range_end_margin, (RSE::VisibilityRangeFadeMode)visibility_range_fade_mode);
 	update_configuration_warnings();
+	_watched_say(WATCHED_DRAWN); // [patch #144]
 }
 
 float GeometryInstance3D::get_visibility_range_begin() const {
@@ -284,6 +289,7 @@ void GeometryInstance3D::set_visibility_range_end(float p_dist) {
 	visibility_range_end = p_dist;
 	RS::get_singleton()->instance_geometry_set_visibility_range(get_instance(), visibility_range_begin, visibility_range_end, visibility_range_begin_margin, visibility_range_end_margin, (RSE::VisibilityRangeFadeMode)visibility_range_fade_mode);
 	update_configuration_warnings();
+	_watched_say(WATCHED_DRAWN); // [patch #144]
 }
 
 float GeometryInstance3D::get_visibility_range_end() const {
@@ -314,6 +320,7 @@ void GeometryInstance3D::set_visibility_range_fade_mode(VisibilityRangeFadeMode 
 	visibility_range_fade_mode = p_mode;
 	RS::get_singleton()->instance_geometry_set_visibility_range(get_instance(), visibility_range_begin, visibility_range_end, visibility_range_begin_margin, visibility_range_end_margin, (RSE::VisibilityRangeFadeMode)visibility_range_fade_mode);
 	update_configuration_warnings();
+	_watched_say(WATCHED_DRAWN); // [patch #144]
 }
 
 GeometryInstance3D::VisibilityRangeFadeMode GeometryInstance3D::get_visibility_range_fade_mode() const {
@@ -395,6 +402,7 @@ void GeometryInstance3D::set_cast_shadows_setting(ShadowCastingSetting p_shadow_
 	shadow_casting_setting = p_shadow_casting_setting;
 
 	RS::get_singleton()->instance_geometry_set_cast_shadows_setting(get_instance(), (RSE::ShadowCastingSetting)p_shadow_casting_setting);
+	_watched_say(WATCHED_DRAWN); // [patch #144]
 }
 
 GeometryInstance3D::ShadowCastingSetting GeometryInstance3D::get_cast_shadows_setting() const {
@@ -515,6 +523,7 @@ void GeometryInstance3D::set_gi_mode(GIMode p_mode) {
 	}
 
 	gi_mode = p_mode;
+	_watched_say(WATCHED_DRAWN); // [patch #144]
 }
 
 GeometryInstance3D::GIMode GeometryInstance3D::get_gi_mode() const {

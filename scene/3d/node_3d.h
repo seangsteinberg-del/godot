@@ -139,6 +139,8 @@ private:
 		bool visible : 1;
 		bool disable_scale : 1;
 
+		bool watched : 1; // [patch #144] A WATCHED NODE SAYS WHEN IT CHANGES
+
 		// Scene tree interpolation.
 		bool fti_on_frame_xform_list : 1;
 		bool fti_on_frame_property_list : 1;
@@ -338,6 +340,31 @@ public:
 
 	void set_notify_local_transform(bool p_enabled);
 	bool is_local_transform_notification_enabled() const;
+
+	// [patch #144] A WATCHED NODE SAYS WHEN IT CHANGES (LONGSHOT_PATCHES.md; with #141, A VISUAL INSTANCE ANOTHER DRAWS): a
+	// maker that draws a node's mesh itself must hear, the moment it happens, that the node moved in its parent, was shown or
+	// hidden, changed what it draws, or left the tree - a notification goes to the node alone, and a maker that reads every
+	// node every frame to find out pays for every node of every craft at rest. A node marked watched says each of those to
+	// the one watcher (a static function, as the engine's other module hooks are): MOVED from the node whose OWN local
+	// transform was set (once a set, never once a descendant - what moves with a moved parent is the watcher's to know),
+	// SHOWN from each node whose visibility in the tree changed, DRAWN from a visual instance's setters (the layers, the
+	// materials, the mesh, the shadow and range and light words), LEFT as it leaves the tree. The word may come on any thread
+	// that sets a transform: the watcher keeps its own lock. Unwatched, a node pays one test of a bit.
+	enum WatchedWord {
+		WATCHED_MOVED,
+		WATCHED_SHOWN,
+		WATCHED_DRAWN,
+		WATCHED_LEFT,
+	};
+	typedef void (*WatchedFunc)(Node3D *p_node, WatchedWord p_word);
+	static WatchedFunc watched_func;
+	void set_watched(bool p_watched);
+	bool is_watched() const;
+	void _watched_say(WatchedWord p_word) {
+		if (data.watched && watched_func) {
+			watched_func(this, p_word);
+		}
+	}
 
 	void orthonormalize();
 	void set_identity();

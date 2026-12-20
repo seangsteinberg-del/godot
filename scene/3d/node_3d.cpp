@@ -114,6 +114,11 @@ void Node3D::_propagate_transform_changed(Node3D *p_origin) {
 		return;
 	}
 
+	// [patch #144] A WATCHED NODE SAYS WHEN IT CHANGES: the node whose own local transform was set, once.
+	if (p_origin == this) {
+		_watched_say(WATCHED_MOVED);
+	}
+
 	for (uint32_t n = 0; n < data.node3d_children.size(); n++) {
 		Node3D *s = data.node3d_children[n];
 
@@ -205,6 +210,8 @@ void Node3D::_notification(int p_what) {
 
 		case NOTIFICATION_EXIT_TREE: {
 			ERR_MAIN_THREAD_GUARD;
+
+			_watched_say(WATCHED_LEFT); // [patch #144]
 
 			if (is_inside_tree()) {
 				get_tree()->get_scene_tree_fti().node_3d_notify_delete(this);
@@ -1113,6 +1120,7 @@ Ref<World3D> Node3D::get_world_3d() const {
 void Node3D::_propagate_visibility_changed() {
 	notification(NOTIFICATION_VISIBILITY_CHANGED);
 	emit_signal(SceneStringName(visibility_changed));
+	_watched_say(WATCHED_SHOWN); // [patch #144]
 
 #ifdef TOOLS_ENABLED
 	if (!data.gizmos.is_empty()) {
@@ -1318,6 +1326,19 @@ void Node3D::set_notify_local_transform(bool p_enabled) {
 bool Node3D::is_local_transform_notification_enabled() const {
 	ERR_READ_THREAD_GUARD_V(false);
 	return data.notify_local_transform;
+}
+
+// [patch #144] A WATCHED NODE SAYS WHEN IT CHANGES (node_3d.h has the law).
+Node3D::WatchedFunc Node3D::watched_func = nullptr;
+
+void Node3D::set_watched(bool p_watched) {
+	ERR_THREAD_GUARD;
+	data.watched = p_watched;
+}
+
+bool Node3D::is_watched() const {
+	ERR_READ_THREAD_GUARD_V(false);
+	return data.watched;
 }
 
 void Node3D::force_update_transform() {
@@ -1585,6 +1606,7 @@ Node3D::Node3D() :
 
 	data.visible = true;
 	data.disable_scale = false;
+	data.watched = false; // [patch #144]
 	data.vi_visible = true;
 
 	data.fti_on_frame_xform_list = false;

@@ -143,6 +143,7 @@ void MeshInstance3D::set_mesh(const Ref<Mesh> &p_mesh) {
 
 	notify_property_list_changed();
 	update_configuration_warnings();
+	_watched_say(WATCHED_DRAWN); // [patch #144]
 }
 
 Ref<Mesh> MeshInstance3D::get_mesh() const {
@@ -210,6 +211,7 @@ void MeshInstance3D::_resolve_skeleton_path() {
 void MeshInstance3D::set_skin(const Ref<Skin> &p_skin) {
 	skin_internal = p_skin;
 	skin = p_skin;
+	_watched_say(WATCHED_DRAWN); // [patch #144]
 	if (!is_inside_tree()) {
 		return;
 	}
@@ -382,6 +384,7 @@ void MeshInstance3D::set_surface_override_material(int p_surface, const Ref<Mate
 	} else {
 		RS::get_singleton()->instance_set_surface_override_material(get_instance(), p_surface, RID());
 	}
+	_watched_say(WATCHED_DRAWN); // [patch #144]
 }
 
 Ref<Material> MeshInstance3D::get_surface_override_material(int p_surface) const {
@@ -436,6 +439,7 @@ void MeshInstance3D::_mesh_changed() {
 	}
 
 	update_gizmos();
+	_watched_say(WATCHED_DRAWN); // [patch #144]
 }
 
 MeshInstance3D *MeshInstance3D::create_debug_tangents_node() {
