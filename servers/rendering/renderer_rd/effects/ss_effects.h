@@ -36,7 +36,6 @@
 #include "servers/rendering/renderer_rd/shaders/effects/screen_space_reflection_filter.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/screen_space_reflection_hiz.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/screen_space_reflection_resolve.glsl.gen.h"
-#include "servers/rendering/renderer_rd/shaders/effects/screen_space_shadows.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/ss_effects_downsample.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/ssil.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/ssil_blur.glsl.gen.h"
@@ -52,7 +51,6 @@
 #define RB_SCOPE_SSIL SNAME("rb_ssil")
 #define RB_SCOPE_SSAO SNAME("rb_ssao")
 #define RB_SCOPE_SSR SNAME("rb_ssr")
-#define RB_SCOPE_SS_SHADOWS SNAME("rb_ss_shadows") // LONGSHOT patch #148: the screen-space shadows' term (RB_FINAL), a layer a light and view
 
 #define RB_LINEAR_DEPTH SNAME("linear_depth")
 #define RB_FINAL SNAME("final")
@@ -153,15 +151,6 @@ public:
 
 	void ssr_allocate_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, SSRRenderBuffers &p_ssr_buffers, const RD::DataFormat p_color_format);
 	void screen_space_reflection(Ref<RenderSceneBuffersRD> p_render_buffers, SSRRenderBuffers &p_ssr_buffers, const RID *p_normal_roughness_slices, int p_max_steps, float p_fade_in, float p_fade_out, float p_tolerance, const Projection *p_projections, const Projection *p_reprojections, const Vector3 *p_eye_offsets, RendererRD::CopyEffects &p_copy_effects);
-
-	/* Screen Space Shadows */
-	// LONGSHOT patch #148, SCREEN-SPACE SHADOWS: Bend Studio's (bend_sss_cpu.h, bend_sss_gpu.h; Sony Interactive Entertainment 2023,
-	// Apache License 2.0), converted one to one. For a light: its dispatch list built from where it stands on the screen, and one
-	// compute program run a dispatch - wavefronts of 64 threads walking the depth buffer toward the light - writing an 8-bit term
-	// the scene shader takes with the light's shadow maps. The term is one array texture, a layer a light and view.
-	void screen_space_shadows_allocate_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_light_count);
-	// p_light: the light's homogeneous place in the VIEW's space - a direction to it with w nought, a position with w one
-	void screen_space_shadows(Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_view, uint32_t p_layer, const Vector4 &p_light, const Projection &p_projection);
 
 	/* subsurface scattering */
 	void sss_set_quality(RSE::SubSurfaceScatteringQuality p_quality);
@@ -384,41 +373,6 @@ private:
 
 		PipelineDeferredRD pipelines[XE_GTAO_MAX];
 	} ssao;
-
-	/* Screen Space Shadows (LONGSHOT patch #148) */
-
-	// bend_sss_gpu.h's DispatchParameters, as shaders/effects/screen_space_shadows.glsl declares them
-	struct ScreenSpaceShadowsPushConstant {
-		float light_coordinate[4];
-
-		int32_t wave_offset[2];
-		float inv_depth_texture_size[2];
-
-		float surface_thickness;
-		float bilinear_threshold;
-		float shadow_contrast;
-		float far_depth_value;
-
-		float near_depth_value;
-		uint32_t ignore_edge_pixels;
-		uint32_t use_precision_offset;
-		uint32_t bilinear_sampling_offset_mode;
-	};
-
-	struct ScreenSpaceShadows {
-		ScreenSpaceShadowsPushConstant push_constant;
-
-		ScreenSpaceShadowsShaderRD shader;
-		RID shader_version;
-		PipelineDeferredRD pipeline;
-
-		RID point_border_sampler; // the original's PointBorderSampler: point, clamped to a border of the far depth
-
-		// the original's three numbers that "will require manual tuning" (rendering/lights_and_shadows/screen_space_shadows/)
-		float surface_thickness = 0.005;
-		float bilinear_threshold = 0.02;
-		float shadow_contrast = 4.0;
-	} ss_shadows;
 
 	/* Screen Space Reflection */
 

@@ -2805,19 +2805,6 @@ void fragment_shader(in SceneData scene_data) {
 #undef BIAS_FUNC
 				} // shadows
 
-				// LONGSHOT patch #148, SCREEN-SPACE SHADOWS (Bend Studio's): the light's short shadow traced in the depth buffer, where it
-				// asked for one - the darker of it and the maps (both are the same casters' shade: never their product). It stands
-				// inside the shadow opacity below (a light whose maps are handed away casts neither) and before the clouds'
-				// transmittance. The term is the OPAQUE surface's at this pixel: the flag is the opaque pass's alone
-				if (bool(implementation_data.ss_effects_flags & SCREEN_SPACE_EFFECTS_FLAGS_USE_SCREEN_SPACE_SHADOWS) && directional_lights.data[i].screen_space_shadow_layer > 0u) {
-#ifdef USE_MULTIVIEW
-					int ss_shadow_layer = int(directional_lights.data[i].screen_space_shadow_layer - 1u) * MAX_VIEWS + int(ViewIndex);
-#else
-					int ss_shadow_layer = int(directional_lights.data[i].screen_space_shadow_layer - 1u);
-#endif
-					shadow = min(shadow, texelFetch(sampler2DArray(screen_space_shadow_buffer, SAMPLER_NEAREST_CLAMP), ivec3(ivec2(gl_FragCoord.xy), ss_shadow_layer), 0).r);
-				}
-
 				// LONGSHOT patch #102 (THE DECK'S SHADE IS THE LIGHT'S, NEVER THE MAPS'): the light's shadow opacity is its MAPS' share - the game
 				// hands the maps from one light to the next through nought (docs/manual/sky.md THE SHADOWS ARE THE BRIGHTEST LIGHT'S, HANDED OVER
 				// AT NOUGHT) - so it is taken here, on the maps alone, before the clouds' transmittance. Upstream's mix after the unpack (the

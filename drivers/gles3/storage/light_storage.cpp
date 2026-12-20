@@ -318,22 +318,6 @@ bool LightStorage::light_directional_get_blend_splits(RID p_light) const {
 	return light->directional_blend_splits;
 }
 
-void LightStorage::light_directional_set_screen_space_shadow(RID p_light, bool p_enable) {
-	Light *light = light_owner.get_or_null(p_light);
-	ERR_FAIL_NULL(light);
-
-	light->directional_screen_space_shadow = p_enable;
-	light->version++;
-	light->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_LIGHT);
-}
-
-bool LightStorage::light_directional_get_screen_space_shadow(RID p_light) const {
-	const Light *light = light_owner.get_or_null(p_light);
-	ERR_FAIL_NULL_V(light, false);
-
-	return light->directional_screen_space_shadow;
-}
-
 void LightStorage::light_directional_set_sky_mode(RID p_light, RSE::LightDirectionalSkyMode p_mode) {
 	Light *light = light_owner.get_or_null(p_light);
 	ERR_FAIL_NULL(light);

@@ -127,7 +127,6 @@ void RenderForwardClustered::RenderBufferDataForwardClustered::free_data() {
 		render_buffers->clear_context(RB_SCOPE_SSIL);
 		render_buffers->clear_context(RB_SCOPE_SSAO);
 		render_buffers->clear_context(RB_SCOPE_SSR);
-		render_buffers->clear_context(RB_SCOPE_SS_SHADOWS);
 	}
 
 	if (cluster_builder) {
@@ -819,8 +818,6 @@ uint32_t RenderForwardClustered::_setup_environment(const RenderDataRD *p_render
 			ss_flags |= _ssao_runs(p_render_data) ? (1 << 0) : 0; // (LONGSHOT patch #147: the pass's own word, so the scene never reads a term no pass wrote)
 			ss_flags |= environment_get_ssil_enabled(p_render_data->environment) ? (1 << 1) : 0;
 			ss_flags |= environment_get_ssr_enabled(p_render_data->environment) ? (1 << 2) : 0;
-			// LONGSHOT patch #148: the screen-space shadows' term stands for this frame (bit 3 is the SSR's resolve)
-			ss_flags |= (p_render_data->render_buffers.is_valid() && p_render_data->screen_space_shadow_lights > 0) ? (1 << 4) : 0;
 
 			if (rd.is_valid()) {
 				Ref<RenderBufferDataForwardClustered> rb_data;
@@ -1561,31 +1558,6 @@ void RenderForwardClustered::_process_ssao(Ref<RenderSceneBuffersRD> p_render_bu
 	}
 }
 
-void RenderForwardClustered::_process_screen_space_shadows(RenderDataRD *p_render_data) {
-	// LONGSHOT patch #148, SCREEN-SPACE SHADOWS (Bend Studio's): a pass a light that asks and a view, into the light's layer
-	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
-	const uint32_t light_count = light_storage->get_screen_space_shadow_light_count();
-	if (light_count == 0) {
-		return;
-	}
-
-	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
-	ERR_FAIL_COND(rb.is_null());
-
-	RENDER_TIMESTAMP("Process Screen Space Shadows");
-
-	ss_effects->screen_space_shadows_allocate_buffers(rb, light_count);
-
-	for (uint32_t l = 0; l < light_count; l++) {
-		const Vector3 direction = light_storage->get_screen_space_shadow_direction(l);
-		for (uint32_t v = 0; v < rb->get_view_count(); v++) {
-			ss_effects->screen_space_shadows(rb, v, l, Vector4(direction.x, direction.y, direction.z, 0.0), p_render_data->scene_data->view_projection[v]);
-		}
-	}
-
-	p_render_data->screen_space_shadow_lights = light_count;
-}
-
 void RenderForwardClustered::_process_ssil(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_environment, const RID *p_normal_buffers, const Projection *p_projections, const Transform3D &p_transform) {
 	ERR_FAIL_NULL(ss_effects);
 	ERR_FAIL_COND(p_render_buffers.is_null());
@@ -1817,12 +1789,6 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 	texture_storage->update_decal_buffer(*p_render_data->decals, p_render_data->scene_data->cam_transform);
 
 	p_render_data->directional_light_count = directional_light_count;
-
-	// LONGSHOT patch #148, SCREEN-SPACE SHADOWS: the lights' data is the frame's now, and with it which lights ask for the term
-	p_render_data->screen_space_shadow_lights = 0;
-	if (rb_data.is_valid() && ss_effects && !p_render_data->reflection_probe.is_valid()) {
-		_process_screen_space_shadows(p_render_data);
-	}
 
 	if (current_cluster_builder) {
 		current_cluster_builder->bake_cluster();
@@ -3904,16 +3870,6 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		RID aot = rb.is_valid() && rb->has_texture(RB_SCOPE_SSAO, RB_FINAL) ? rb->get_texture(RB_SCOPE_SSAO, RB_FINAL) : RID();
 		RID texture = aot.is_valid() ? aot : texture_storage->texture_rd_get_default(is_multiview ? RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_2D_ARRAY_BLACK : RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK);
 		u.append_id(texture);
-		uniforms.push_back(u);
-	}
-
-	{
-		// LONGSHOT patch #148: the screen-space shadows' term, an array (a layer a light and view); white where no light asks
-		RD::Uniform u;
-		u.binding = 51; // (the fork's own hold 37 to 50 - scene_forward_clustered_inc.glsl)
-		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
-		RID sst = rb.is_valid() && rb->has_texture(RB_SCOPE_SS_SHADOWS, RB_FINAL) ? rb->get_texture(RB_SCOPE_SS_SHADOWS, RB_FINAL) : RID();
-		u.append_id(sst.is_valid() ? sst : texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_2D_ARRAY_WHITE));
 		uniforms.push_back(u);
 	}
 

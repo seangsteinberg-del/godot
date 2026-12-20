@@ -94,20 +94,6 @@ Patches:
 - `0006-explicit-includes.patch` ([GH-111557](https://github.com/godotengine/godot/pull/111557))
 
 
-## bend-sss
-
-- Upstream: https://www.bendstudio.com/blog/inside-bend-screen-space-shadows/
-- Version: "code_final_candidate" (the archive published with the article, 2023)
-- License: Apache 2.0
-
-Files extracted from upstream source:
-
-- `bend_sss_cpu.h` (included as published: `Bend::BuildDispatchList`)
-- `bend_sss_gpu.h` (kept as published, as the reference of its conversion to GLSL:
-  `servers/rendering/renderer_rd/shaders/effects/screen_space_shadows.glsl`, LONGSHOT patch #148)
-- `LICENSE` (the Apache License 2.0 the two files' headers name)
-
-
 ## brotli
 
 - Upstream: https://github.com/google/brotli

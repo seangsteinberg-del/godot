@@ -2148,14 +2148,6 @@
 				If [code]true[/code], this directional light will blend between shadow map splits resulting in a smoother transition between them. Equivalent to [member DirectionalLight3D.directional_shadow_blend_splits].
 			</description>
 		</method>
-		<method name="light_directional_set_screen_space_shadow">
-			<return type="void" />
-			<param index="0" name="light" type="RID" />
-			<param index="1" name="enable" type="bool" />
-			<description>
-				If [code]true[/code], this directional light's shadow is joined by a short shadow traced toward it in the depth buffer. Equivalent to [member DirectionalLight3D.directional_shadow_screen_space].
-			</description>
-		</method>
 		<method name="light_directional_set_shadow_mode">
 			<return type="void" />
 			<param index="0" name="light" type="RID" />

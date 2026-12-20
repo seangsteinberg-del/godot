@@ -547,17 +547,6 @@ bool DirectionalLight3D::is_blend_splits_enabled() const {
 	return blend_splits;
 }
 
-// LONGSHOT patch #148, SCREEN-SPACE SHADOWS: the light asks for a short shadow traced in the depth buffer toward it, taken with
-// its shadow maps (Bend Studio's method: what a map's texel and bias cannot hold, where a thing meets what it stands on)
-void DirectionalLight3D::set_screen_space_shadow(bool p_enable) {
-	screen_space_shadow = p_enable;
-	RS::get_singleton()->light_directional_set_screen_space_shadow(light, p_enable);
-}
-
-bool DirectionalLight3D::is_screen_space_shadow_enabled() const {
-	return screen_space_shadow;
-}
-
 void DirectionalLight3D::set_sky_mode(SkyMode p_mode) {
 	sky_mode = p_mode;
 	RS::get_singleton()->light_directional_set_sky_mode(light, RSE::LightDirectionalSkyMode(p_mode));
@@ -596,9 +585,6 @@ void DirectionalLight3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_blend_splits", "enabled"), &DirectionalLight3D::set_blend_splits);
 	ClassDB::bind_method(D_METHOD("is_blend_splits_enabled"), &DirectionalLight3D::is_blend_splits_enabled);
 
-	ClassDB::bind_method(D_METHOD("set_screen_space_shadow", "enabled"), &DirectionalLight3D::set_screen_space_shadow);
-	ClassDB::bind_method(D_METHOD("is_screen_space_shadow_enabled"), &DirectionalLight3D::is_screen_space_shadow_enabled);
-
 	ClassDB::bind_method(D_METHOD("set_sky_mode", "mode"), &DirectionalLight3D::set_sky_mode);
 	ClassDB::bind_method(D_METHOD("get_sky_mode"), &DirectionalLight3D::get_sky_mode);
 
@@ -611,7 +597,6 @@ void DirectionalLight3D::_bind_methods() {
 	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "directional_shadow_fade_start", PROPERTY_HINT_RANGE, "0,1,0.001"), "set_param", "get_param", PARAM_SHADOW_FADE_START);
 	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "directional_shadow_max_distance", PROPERTY_HINT_RANGE, "0,8192,0.1,or_greater,exp"), "set_param", "get_param", PARAM_SHADOW_MAX_DISTANCE);
 	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "directional_shadow_pancake_size", PROPERTY_HINT_RANGE, "0,1024,0.1,or_greater,exp"), "set_param", "get_param", PARAM_SHADOW_PANCAKE_SIZE);
-	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "directional_shadow_screen_space"), "set_screen_space_shadow", "is_screen_space_shadow_enabled");
 
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "sky_mode", PROPERTY_HINT_ENUM, "Light and Sky,Light Only,Sky Only"), "set_sky_mode", "get_sky_mode");
 

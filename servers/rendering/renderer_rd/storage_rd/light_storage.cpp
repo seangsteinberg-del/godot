@@ -409,22 +409,6 @@ bool LightStorage::light_directional_get_blend_splits(RID p_light) const {
 	return light->directional_blend_splits;
 }
 
-void LightStorage::light_directional_set_screen_space_shadow(RID p_light, bool p_enable) {
-	Light *light = light_owner.get_or_null(p_light);
-	ERR_FAIL_NULL(light);
-
-	light->directional_screen_space_shadow = p_enable;
-	light->version++;
-	light->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_LIGHT);
-}
-
-bool LightStorage::light_directional_get_screen_space_shadow(RID p_light) const {
-	const Light *light = light_owner.get_or_null(p_light);
-	ERR_FAIL_NULL_V(light, false);
-
-	return light->directional_screen_space_shadow;
-}
-
 void LightStorage::light_directional_set_sky_mode(RID p_light, RSE::LightDirectionalSkyMode p_mode) {
 	Light *light = light_owner.get_or_null(p_light);
 	ERR_FAIL_NULL(light);
@@ -950,7 +934,6 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 
 	r_directional_light_count = 0;
 	r_positional_light_count = 0;
-	screen_space_shadow_directions.clear(); // LONGSHOT patch #148
 
 	omni_light_count = 0;
 	spot_light_count = 0;
@@ -1013,16 +996,6 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 				light_data.shadow_opacity = (p_using_shadows && light->shadow)
 						? light->param[RSE::LIGHT_PARAM_SHADOW_OPACITY]
 						: 0.0;
-
-				// LONGSHOT patch #148, SCREEN-SPACE SHADOWS: a light that asks for the term and holds its maps this frame takes the
-				// next layer (the scene shader takes the darker of the maps and the term INSIDE the shadow opacity, so a light
-				// whose maps are handed away needs none)
-				light_data.screen_space_shadow_layer = 0;
-				light_data.pad = 0;
-				if (light->directional_screen_space_shadow && light_data.shadow_opacity > 0.001) {
-					screen_space_shadow_directions.push_back(direction);
-					light_data.screen_space_shadow_layer = screen_space_shadow_directions.size();
-				}
 
 				float angular_diameter = light->param[RSE::LIGHT_PARAM_SIZE];
 				if (angular_diameter > 0.0) {

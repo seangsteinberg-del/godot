@@ -36,9 +36,6 @@
 #include "servers/rendering/renderer_rd/storage_rd/render_scene_buffers_rd.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 
-// LONGSHOT patch #148, SCREEN-SPACE SHADOWS: Bend Studio's own CPU side, as published (Bend::BuildDispatchList; Apache License 2.0)
-#include "thirdparty/bend-sss/bend_sss_cpu.h"
-
 using namespace RendererRD;
 
 SSEffects *SSEffects::singleton = nullptr;
@@ -299,34 +296,6 @@ SSEffects::SSEffects() {
 		}
 	}
 
-	// Screen Space Shadows (LONGSHOT patch #148: Bend Studio's)
-	{
-		ss_shadows.surface_thickness = GLOBAL_GET("rendering/lights_and_shadows/screen_space_shadows/surface_thickness");
-		ss_shadows.bilinear_threshold = GLOBAL_GET("rendering/lights_and_shadows/screen_space_shadows/bilinear_threshold");
-		ss_shadows.shadow_contrast = GLOBAL_GET("rendering/lights_and_shadows/screen_space_shadows/shadow_contrast");
-
-		Vector<String> screen_space_shadows_modes;
-		screen_space_shadows_modes.push_back("\n");
-
-		ss_shadows.shader.initialize(screen_space_shadows_modes);
-		ss_shadows.shader_version = ss_shadows.shader.version_create();
-		ss_shadows.pipeline.create_compute_pipeline(ss_shadows.shader.version_get_shader(ss_shadows.shader_version, 0));
-
-		// "A point sampler, with Wrap Mode set to Clamp-To-Border-Color, and Border Color set to "FarDepthValue" (typically zero)":
-		// the engine's depth is reversed, so the far plane IS nought and the border is black
-		RD::SamplerState sampler;
-		sampler.mag_filter = RD::SAMPLER_FILTER_NEAREST;
-		sampler.min_filter = RD::SAMPLER_FILTER_NEAREST;
-		sampler.mip_filter = RD::SAMPLER_FILTER_NEAREST;
-		sampler.repeat_u = RD::SAMPLER_REPEAT_MODE_CLAMP_TO_BORDER;
-		sampler.repeat_v = RD::SAMPLER_REPEAT_MODE_CLAMP_TO_BORDER;
-		sampler.repeat_w = RD::SAMPLER_REPEAT_MODE_CLAMP_TO_BORDER;
-		sampler.border_color = RD::SAMPLER_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
-
-		ss_shadows.point_border_sampler = RD::get_singleton()->sampler_create(sampler);
-		RD::get_singleton()->set_resource_name(ss_shadows.point_border_sampler, "Screen Space Shadows Point Border Sampler");
-	}
-
 	// Screen Space Reflections
 	ssr_half_size = GLOBAL_GET("rendering/environment/screen_space_reflection/half_size");
 
@@ -495,13 +464,6 @@ SSEffects::~SSEffects() {
 		if (ssr.ubo.is_valid()) {
 			RD::get_singleton()->free_rid(ssr.ubo);
 		}
-	}
-
-	{
-		// Cleanup SS shadows
-		ss_shadows.pipeline.free();
-		ss_shadows.shader.version_free(ss_shadows.shader_version);
-		RD::get_singleton()->free_rid(ss_shadows.point_border_sampler);
 	}
 
 	{
@@ -1277,104 +1239,6 @@ void SSEffects::generate_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, uint32
 	}
 
 	RD::get_singleton()->draw_command_end_label(); // SSAO
-	RD::get_singleton()->compute_list_end();
-}
-
-/* Screen Space Shadows */
-
-// LONGSHOT patch #148, SCREEN-SPACE SHADOWS (Bend Studio's): the term's texture - an array even of one layer (the scene shader
-// reads it as an array), made again when the number of lights that ask moves; a new one is cleared to "lit"
-void SSEffects::screen_space_shadows_allocate_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_light_count) {
-	ERR_FAIL_COND(p_light_count == 0);
-	const uint32_t layers = p_light_count * p_render_buffers->get_view_count();
-
-	if (p_render_buffers->has_texture(RB_SCOPE_SS_SHADOWS, RB_FINAL) && p_render_buffers->get_texture_format(RB_SCOPE_SS_SHADOWS, RB_FINAL).array_layers != layers) {
-		p_render_buffers->clear_context(RB_SCOPE_SS_SHADOWS);
-	}
-
-	if (!p_render_buffers->has_texture(RB_SCOPE_SS_SHADOWS, RB_FINAL)) {
-		const Size2i size = p_render_buffers->get_internal_size();
-
-		RD::TextureFormat tf;
-		tf.format = RD::DATA_FORMAT_R8_UNORM;
-		tf.texture_type = RD::TEXTURE_TYPE_2D_ARRAY;
-		tf.width = size.x;
-		tf.height = size.y;
-		tf.depth = 1;
-		tf.array_layers = layers;
-		tf.mipmaps = 1;
-		tf.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT;
-
-		RID texture = p_render_buffers->create_texture_from_format(RB_SCOPE_SS_SHADOWS, RB_FINAL, tf);
-		RD::get_singleton()->texture_clear(texture, Color(1, 1, 1, 1), 0, 1, 0, layers);
-	}
-}
-
-void SSEffects::screen_space_shadows(Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_view, uint32_t p_layer, const Vector4 &p_light, const Projection &p_projection) {
-	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
-	ERR_FAIL_NULL(uniform_set_cache);
-
-	const Size2i size = p_render_buffers->get_internal_size();
-
-	// "inLightProjection: Homogeneous coordinate of the light, result of {light} * {ViewProjectionMatrix}, (without W divide)" -
-	// by the projection as the device's depth buffer holds it (the engine's corrected projection, Y up: downsample_depth's own
-	// lines), so the light's depth is in the buffer's own range and "inExpandedDepthRange" is false
-	Projection correction;
-	correction.set_depth_correction(false);
-	const Projection depth_projection = correction * p_projection;
-	const Vector4 clip = depth_projection.xform(p_light);
-
-	float light_projection[4] = { float(clip.x), float(clip.y), float(clip.z), float(clip.w) };
-	int viewport_size[2] = { size.x, size.y };
-	int min_render_bounds[2] = { 0, 0 };
-	int max_render_bounds[2] = { size.x, size.y };
-
-	const Bend::DispatchList dispatch_list = Bend::BuildDispatchList(light_projection, viewport_size, min_render_bounds, max_render_bounds, false, 64);
-
-	// bend_sss_gpu.h's DispatchParameters::SetDefaults, with the three tuned numbers the project's
-	ScreenSpaceShadowsPushConstant &params = ss_shadows.push_constant;
-	params.surface_thickness = ss_shadows.surface_thickness;
-	params.bilinear_threshold = ss_shadows.bilinear_threshold;
-	params.shadow_contrast = ss_shadows.shadow_contrast;
-	params.ignore_edge_pixels = false;
-	params.use_precision_offset = false;
-	params.bilinear_sampling_offset_mode = false;
-	// "the values you'd see in the depth buffer for objects at the near and far clip plane (typically far = 0, near = 1)"
-	params.far_depth_value = 0.0;
-	params.near_depth_value = 1.0;
-	params.inv_depth_texture_size[0] = 1.0f / float(size.x);
-	params.inv_depth_texture_size[1] = 1.0f / float(size.y);
-	for (int i = 0; i < 4; i++) {
-		params.light_coordinate[i] = dispatch_list.LightCoordinate_Shader[i];
-	}
-
-	RID shader = ss_shadows.shader.version_get_shader(ss_shadows.shader_version, 0);
-	RID depth_texture = p_render_buffers->get_depth_texture(p_view);
-	RID output_texture = p_render_buffers->get_texture_slice(RB_SCOPE_SS_SHADOWS, RB_FINAL, p_layer * p_render_buffers->get_view_count() + p_view, 0);
-
-	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
-	RD::get_singleton()->draw_command_begin_label("Screen Space Shadows");
-
-	RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, ss_shadows.pipeline.get_rid());
-
-	RD::Uniform u_depth(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ ss_shadows.point_border_sampler, depth_texture }));
-	RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 0, u_depth), 0);
-
-	RD::Uniform u_output(RD::UNIFORM_TYPE_IMAGE, 0, output_texture);
-	RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 1, u_output), 1);
-
-	// "Syncing the GPU between individual dispatches is not required"
-	for (int i = 0; i < dispatch_list.DispatchCount; i++) {
-		const Bend::DispatchData &dispatch = dispatch_list.Dispatch[i];
-
-		params.wave_offset[0] = dispatch.WaveOffset_Shader[0];
-		params.wave_offset[1] = dispatch.WaveOffset_Shader[1];
-		RD::get_singleton()->compute_list_set_push_constant(compute_list, &params, sizeof(ScreenSpaceShadowsPushConstant));
-
-		RD::get_singleton()->compute_list_dispatch(compute_list, dispatch.WaveCount[0], dispatch.WaveCount[1], dispatch.WaveCount[2]);
-	}
-
-	RD::get_singleton()->draw_command_end_label();
 	RD::get_singleton()->compute_list_end();
 }
 

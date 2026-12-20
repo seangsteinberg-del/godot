@@ -27,10 +27,6 @@
 		<member name="directional_shadow_pancake_size" type="float" setter="set_param" getter="get_param" default="20.0">
 			Sets the size of the directional shadow pancake. The pancake offsets the start of the shadow's camera frustum to provide a higher effective depth resolution for the shadow. However, a high pancake size can cause artifacts in the shadows of large objects that are close to the edge of the frustum. Reducing the pancake size can help. Setting the size to [code]0[/code] turns off the pancaking effect.
 		</member>
-		<member name="directional_shadow_screen_space" type="bool" setter="set_screen_space_shadow" getter="is_screen_space_shadow_enabled" default="false">
-			If [code]true[/code], a short shadow is traced toward the light in the depth buffer and taken with the light's shadow maps (screen-space shadows, also called contact shadows). It grounds what a shadow map's resolution and bias cannot hold: small things where they meet what they stand on. Its cost is a full-screen compute pass a light. Its tuning is the project's: [member ProjectSettings.rendering/lights_and_shadows/screen_space_shadows/surface_thickness], [member ProjectSettings.rendering/lights_and_shadows/screen_space_shadows/bilinear_threshold] and [member ProjectSettings.rendering/lights_and_shadows/screen_space_shadows/shadow_contrast].
-			[b]Note:[/b] Only the Forward+ rendering method draws it, and only while the light's shadow is enabled.
-		</member>
 		<member name="directional_shadow_split_1" type="float" setter="set_param" getter="get_param" default="0.1">
 			The distance from camera to shadow split 1. Relative to [member directional_shadow_max_distance]. Only used when [member directional_shadow_mode] is [constant SHADOW_PARALLEL_2_SPLITS] or [constant SHADOW_PARALLEL_4_SPLITS].
 		</member>

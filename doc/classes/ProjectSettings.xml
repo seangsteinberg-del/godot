@@ -3174,15 +3174,6 @@
 		<member name="rendering/lights_and_shadows/positional_shadow/soft_shadow_filter_quality.mobile" type="int" setter="" getter="" default="0">
 			Lower-end override for [member rendering/lights_and_shadows/positional_shadow/soft_shadow_filter_quality] on mobile devices, due to performance concerns or driver support.
 		</member>
-		<member name="rendering/lights_and_shadows/screen_space_shadows/bilinear_threshold" type="float" setter="" getter="" default="0.02">
-			The share of a pixel's remaining depth (between it and the far plane, in the depth buffer's own non-linear range) past which the step to its neighbor is read as an edge by the screen-space shadows, and the two are not blended.
-		</member>
-		<member name="rendering/lights_and_shadows/screen_space_shadows/shadow_contrast" type="float" setter="" getter="" default="4.0">
-			The contrast applied to the step in and out of a screen-space shadow. Values of [code]1.0[/code] and over are valid.
-		</member>
-		<member name="rendering/lights_and_shadows/screen_space_shadows/surface_thickness" type="float" setter="" getter="" default="0.005">
-			The thickness each pixel is taken to have when it casts a screen-space shadow, as a share of the depth between it and the far plane (in the depth buffer's own non-linear range). Too high and thin things cast thick shadows; too low and shadows fade.
-		</member>
 		<member name="rendering/lights_and_shadows/tighter_shadow_caster_culling" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], items that cannot cast shadows into the view frustum will not be rendered into shadow maps.
 			This can increase performance.
