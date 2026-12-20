@@ -72,7 +72,8 @@ struct DirectionalLightData {
 	float shadow_opacity;
 	float fade_from;
 	float fade_to;
-	uvec2 pad;
+	uint screen_space_shadow_layer; // LONGSHOT patch #148: the layer of its screen-space shadow term plus one; nought, it has none
+	uint pad;
 	uint bake_mode;
 	float volumetric_fog_energy;
 	vec4 shadow_bias;

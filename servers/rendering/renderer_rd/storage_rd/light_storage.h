@@ -77,6 +77,7 @@ private:
 		RSE::LightOmniShadowMode omni_shadow_mode = RSE::LIGHT_OMNI_SHADOW_DUAL_PARABOLOID;
 		RSE::LightDirectionalShadowMode directional_shadow_mode = RSE::LIGHT_DIRECTIONAL_SHADOW_ORTHOGONAL;
 		bool directional_blend_splits = false;
+		bool directional_screen_space_shadow = false; // LONGSHOT patch #148
 		RSE::LightDirectionalSkyMode directional_sky_mode = RSE::LIGHT_DIRECTIONAL_SKY_MODE_LIGHT_AND_SKY;
 		Vector2 area_size = Vector2(1, 1);
 		bool area_normalize_energy = true;
@@ -230,7 +231,8 @@ private:
 		float shadow_opacity;
 		float fade_from;
 		float fade_to;
-		uint32_t pad[2];
+		uint32_t screen_space_shadow_layer; // LONGSHOT patch #148: the layer of its screen-space shadow term plus one; nought, it has none
+		uint32_t pad;
 		uint32_t bake_mode;
 		float volumetric_fog_energy;
 		float shadow_bias[4];
@@ -247,6 +249,11 @@ private:
 	};
 
 	uint32_t max_directional_lights;
+
+	// LONGSHOT patch #148, SCREEN-SPACE SHADOWS: the directional lights of the last update_light_buffers that ask for the term and
+	// hold their maps, in the order of their layers - each its direction (to the light) in the view's space. The renderer runs
+	// the pass a light from this list right after the update (RenderForwardClustered::_process_screen_space_shadows)
+	LocalVector<Vector3> screen_space_shadow_directions;
 	DirectionalLightData *directional_lights = nullptr;
 	RID directional_light_buffer;
 
@@ -552,6 +559,8 @@ public:
 	virtual void light_directional_set_shadow_mode(RID p_light, RSE::LightDirectionalShadowMode p_mode) override;
 	virtual void light_directional_set_blend_splits(RID p_light, bool p_enable) override;
 	virtual bool light_directional_get_blend_splits(RID p_light) const override;
+	virtual void light_directional_set_screen_space_shadow(RID p_light, bool p_enable) override;
+	virtual bool light_directional_get_screen_space_shadow(RID p_light) const override;
 	virtual void light_directional_set_sky_mode(RID p_light, RSE::LightDirectionalSkyMode p_mode) override;
 	virtual RSE::LightDirectionalSkyMode light_directional_get_sky_mode(RID p_light) const override;
 
@@ -901,6 +910,9 @@ public:
 	RID get_area_light_buffer() { return area_light_buffer; }
 	RID get_directional_light_buffer() { return directional_light_buffer; }
 	uint32_t get_max_directional_lights() { return max_directional_lights; }
+	// LONGSHOT patch #148: the lights of the last update that take a screen-space shadow layer, and each one's direction in the view's space
+	uint32_t get_screen_space_shadow_light_count() const { return screen_space_shadow_directions.size(); }
+	Vector3 get_screen_space_shadow_direction(uint32_t p_layer) const { return screen_space_shadow_directions[p_layer]; }
 	uint32_t get_directional_light_blend_splits(uint32_t p_directional_light_count) const {
 		uint32_t blend_splits = 0;
 		for (uint32_t i = 0; i < p_directional_light_count; i++) {

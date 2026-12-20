@@ -176,6 +176,7 @@ public:
 
 private:
 	bool blend_splits;
+	bool screen_space_shadow = false; // LONGSHOT patch #148
 	ShadowMode shadow_mode;
 	SkyMode sky_mode = SKY_MODE_LIGHT_AND_SKY;
 
@@ -189,6 +190,9 @@ public:
 
 	void set_blend_splits(bool p_enable);
 	bool is_blend_splits_enabled() const;
+
+	void set_screen_space_shadow(bool p_enable);
+	bool is_screen_space_shadow_enabled() const;
 
 	void set_sky_mode(SkyMode p_mode);
 	SkyMode get_sky_mode() const;

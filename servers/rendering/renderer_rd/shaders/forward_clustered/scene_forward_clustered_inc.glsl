@@ -208,6 +208,7 @@ layout(set = 0, binding = 2) uniform sampler shadow_sampler;
 #define SCREEN_SPACE_EFFECTS_FLAGS_USE_SSIL (1 << 1)
 #define SCREEN_SPACE_EFFECTS_FLAGS_USE_SSR (1 << 2)
 #define SCREEN_SPACE_EFFECTS_FLAGS_RESOLVE_SSR (1 << 3)
+#define SCREEN_SPACE_EFFECTS_FLAGS_USE_SCREEN_SPACE_SHADOWS (1 << 4) // LONGSHOT patch #148
 
 layout(set = 0, binding = 3, std430) restrict readonly buffer OmniLights {
 	LightData data[];
@@ -530,6 +531,10 @@ vec3 get_energy_compensation(vec3 f0, float env) {
 #ifdef TEXTURE_STREAMING
 // Texture streaming material feedback buffer access
 // (upstream's binding 37: the fork's own hold 37 to 49 - the clouds, the deck's shadow, the seat's air - so the feedback takes 50)
+// LONGSHOT patch #148, SCREEN-SPACE SHADOWS (Bend Studio's): the term of each directional light that asks - a layer a light
+// (and view): DirectionalLightData.screen_space_shadow_layer is the light's layer plus one. Read by the fragment's own pixel
+layout(set = 1, binding = 51) uniform texture2DArray screen_space_shadow_buffer;
+
 layout(set = 1, binding = 50, std430) buffer restrict MaterialFeedbackBuffer {
 	uint data[];
 }

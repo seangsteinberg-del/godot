@@ -71,6 +71,7 @@ public:
 	uint32_t cluster_max_elements = 0;
 
 	uint32_t directional_light_count = 0;
+	uint32_t screen_space_shadow_lights = 0; // LONGSHOT patch #148: the directional lights whose screen-space shadow term was made for this frame
 	bool directional_light_soft_shadows = false;
 
 	bool lightmap_bicubic_filter = false;

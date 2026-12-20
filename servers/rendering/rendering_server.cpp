@@ -2574,6 +2574,7 @@ void RenderingServer::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("light_directional_set_shadow_mode", "light", "mode"), &RenderingServer::light_directional_set_shadow_mode);
 	ClassDB::bind_method(D_METHOD("light_directional_set_blend_splits", "light", "enable"), &RenderingServer::light_directional_set_blend_splits);
+	ClassDB::bind_method(D_METHOD("light_directional_set_screen_space_shadow", "light", "enable"), &RenderingServer::light_directional_set_screen_space_shadow);
 	ClassDB::bind_method(D_METHOD("light_directional_set_sky_mode", "light", "mode"), &RenderingServer::light_directional_set_sky_mode);
 
 	ClassDB::bind_method(D_METHOD("light_area_set_size", "light", "size"), &RenderingServer::light_area_set_size);
@@ -3739,6 +3740,14 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/16_bits", true);
 
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/lights_and_shadows/positional_shadow/soft_shadow_filter_quality", PROPERTY_HINT_ENUM, "Hard (Fastest),Soft Very Low (Faster),Soft Low (Fast),Soft Medium (Average),Soft High (Slow),Soft Ultra (Slowest)"), 2);
+
+	// LONGSHOT patch #148, SCREEN-SPACE SHADOWS (Bend Studio's): the three numbers its source says "will require manual tuning", at
+	// its own starting values. They are shares of the depth buffer's own non-linear range: the thickness a pixel is taken to have
+	// (of the depth between it and the far plane), the depth step read as an edge (no blending across it), and the contrast of
+	// the step in and out of shadow
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/lights_and_shadows/screen_space_shadows/surface_thickness", PROPERTY_HINT_RANGE, "0.0001,0.1,0.0001,or_greater"), 0.005);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/lights_and_shadows/screen_space_shadows/bilinear_threshold", PROPERTY_HINT_RANGE, "0.0001,0.5,0.0001,or_greater"), 0.02);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/lights_and_shadows/screen_space_shadows/shadow_contrast", PROPERTY_HINT_RANGE, "1.0,16.0,0.1,or_greater"), 4.0);
 	GLOBAL_DEF("rendering/lights_and_shadows/positional_shadow/soft_shadow_filter_quality.mobile", 0);
 	GLOBAL_DEF("rendering/lights_and_shadows/positional_shadow/atlas_16_bits", true);
 

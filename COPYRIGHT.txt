@@ -220,6 +220,12 @@ Comment: Basis Universal
 Copyright: 2019-2025, Binomial LLC.
 License: Apache-2.0
 
+Files: thirdparty/bend-sss/*
+ servers/rendering/renderer_rd/shaders/effects/screen_space_shadows.glsl
+Comment: Bend Studio Screen Space Shadows
+Copyright: 2023, Sony Interactive Entertainment.
+License: Apache-2.0
+
 Files: thirdparty/brotli/*
 Comment: Brotli
 Copyright: 2009, 2010, 2013-2016 by the Brotli Authors.
