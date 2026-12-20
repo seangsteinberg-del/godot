@@ -49,6 +49,12 @@
 				Converts the given [Mesh] into an [ImporterMesh] by copying all its surfaces, blend shapes, materials, and metadata into a new [ImporterMesh] object.
 			</description>
 		</method>
+		<method name="create_shadow_mesh">
+			<return type="void" />
+			<description>
+				Makes this mesh's shadow mesh: every surface's positions alone, welded by position, with the surface's index levels carried through the weld and its flags kept. [method get_mesh] lays it on the [ArrayMesh] it returns. Nothing is made for a mesh with blend shapes or a skin. The scene importer calls this for the meshes of an imported file; a post-import script calls it for a mesh it builds itself.
+			</description>
+		</method>
 		<method name="generate_lods">
 			<return type="void" />
 			<param index="0" name="normal_merge_angle" type="float" />

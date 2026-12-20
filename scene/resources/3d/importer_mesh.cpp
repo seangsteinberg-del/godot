@@ -1575,6 +1575,12 @@ void ImporterMesh::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("generate_lods", "normal_merge_angle", "normal_split_angle", "bone_transform_array"), &ImporterMesh::_generate_lods_bind);
 	ClassDB::bind_method(D_METHOD("get_mesh", "base_mesh"), &ImporterMesh::get_mesh, DEFVAL(Ref<ArrayMesh>()));
+	// [patch #145] THE SHADOW MESH FOR A MESH AN IMPORT SCRIPT MAKES (LONGSHOT_PATCHES.md): the scene importer makes a shadow mesh
+	// for the meshes of the file it reads (meshes/create_shadow_meshes) and for nothing a post-import script builds after it; the
+	// function that makes one - the positions alone, WELDED by position, every level's indices carried through the weld, the
+	// surface's own flags kept - was C++'s alone. Bound, a script's ImporterMesh has the importer's own shadow mesh: get_mesh
+	// lays it on the mesh it returns.
+	ClassDB::bind_method(D_METHOD("create_shadow_mesh"), &ImporterMesh::create_shadow_mesh);
 	ClassDB::bind_static_method("ImporterMesh", D_METHOD("from_mesh", "mesh"), &ImporterMesh::from_mesh);
 	ClassDB::bind_method(D_METHOD("clear"), &ImporterMesh::clear);
 
