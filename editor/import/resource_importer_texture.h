@@ -98,6 +98,8 @@ public:
 	static void save_to_ctex_format(Ref<FileAccess> f, const Ref<Image> &p_image, CompressMode p_compress_mode, Image::UsedChannels p_channels, Image::CompressMode p_compress_format, float p_lossy_quality, const Image::BasisUniversalPackerParams &p_basisu_params, Image::BPTCFormat p_bptc_format, float p_fidelity_floor_db = 0.0f, const String &p_name = String());
 	// THE PICTURE SHIPS COMPRESSED ONLY WITHIN THE EYE'S STEP (longshot patch #56): the compressed picture's fidelity to its source as the device sees it, in decibels
 	static float fidelity_db(const Ref<Image> &p_source, const Ref<Image> &p_compressed);
+	// A NORMAL MAP UNDER THE FLOOR IS TRIED IN ITS OWN CODEC (longshot patch #146): a two-channel block picture's fidelity over those two channels alone
+	static float fidelity_db_two(const Ref<Image> &p_source, const Ref<Image> &p_compressed);
 
 	static ResourceImporterTexture *get_singleton() { return singleton; }
 	virtual String get_importer_name() const override;

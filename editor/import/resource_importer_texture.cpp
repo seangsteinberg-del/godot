@@ -306,6 +306,52 @@ float ResourceImporterTexture::fidelity_db(const Ref<Image> &p_source, const Ref
 	return float(m["peak_snr"]);
 }
 
+// A NORMAL MAP UNDER THE FLOOR IS TRIED IN ITS OWN CODEC (longshot patch #146, 12-20; EXTENDS #56): the fidelity of a two-channel block
+// picture to its source over THOSE TWO CHANNELS ALONE - the peak signal-to-noise ratio of the first level's red and green, in decibels.
+// fidelity_db's measure averages the error over four components, and a two-channel picture's other two read alike on both sides: by it
+// such a picture would clear the floor three decibels early. Nought where the picture cannot be decoded or is not a picture of bytes
+// (it is then stored as it was before this patch).
+float ResourceImporterTexture::fidelity_db_two(const Ref<Image> &p_source, const Ref<Image> &p_compressed) {
+	Ref<Image> seen = p_compressed->duplicate();
+	if (seen->is_compressed() && seen->decompress() != OK) {
+		return 0.0f;
+	}
+	seen->clear_mipmaps();
+	Ref<Image> src = p_source->duplicate();
+	src->clear_mipmaps();
+	if (seen->get_format() >= Image::FORMAT_RF || src->get_format() >= Image::FORMAT_RF) {
+		return 0.0f;
+	}
+	seen->convert(Image::FORMAT_RG8);
+	src->convert(Image::FORMAT_RG8);
+	// the block codecs pad a picture to whole blocks: the common region is measured
+	const int w = MIN(src->get_width(), seen->get_width());
+	const int hgt = MIN(src->get_height(), seen->get_height());
+	if (w <= 0 || hgt <= 0) {
+		return 0.0f;
+	}
+	const Vector<uint8_t> a = src->get_data();
+	const Vector<uint8_t> b = seen->get_data();
+	const int64_t wa = src->get_width();
+	const int64_t wb = seen->get_width();
+	if (a.size() < wa * int64_t(src->get_height()) * 2 || b.size() < wb * int64_t(seen->get_height()) * 2) {
+		return 0.0f;
+	}
+	const uint8_t *pa = a.ptr();
+	const uint8_t *pb = b.ptr();
+	double sum2 = 0.0;
+	for (int y = 0; y < hgt; y++) {
+		const uint8_t *ra = pa + int64_t(y) * wa * 2;
+		const uint8_t *rb = pb + int64_t(y) * wb * 2;
+		for (int x = 0; x < w * 2; x++) {
+			const double d = double(ra[x]) - double(rb[x]);
+			sum2 += d * d;
+		}
+	}
+	const double mse = sum2 / (double(w) * double(hgt) * 2.0);
+	return mse <= 0.0 ? 100.0f : float(10.0 * Math::log(255.0 * 255.0 / mse) / Math::log(10.0));
+}
+
 void ResourceImporterTexture::save_to_ctex_format(Ref<FileAccess> f, const Ref<Image> &p_image, CompressMode p_compress_mode, Image::UsedChannels p_channels, Image::CompressMode p_compress_format, float p_lossy_quality, const Image::BasisUniversalPackerParams &p_basisu_params, Image::BPTCFormat p_bptc_format, float p_fidelity_floor_db, const String &p_name) {
 	switch (p_compress_mode) {
 		case COMPRESS_LOSSLESS: {
@@ -358,9 +404,30 @@ void ResourceImporterTexture::save_to_ctex_format(Ref<FileAccess> f, const Ref<I
 			if (p_fidelity_floor_db > 0.0f && p_image->get_format() < Image::FORMAT_RF) {
 				const float db = fidelity_db(p_image, image);
 				if (db < p_fidelity_floor_db) {
-					print_line(vformat("[import] %s kept lossless: compressed it reads %.1f dB, under the %.0f dB floor (%dx%d)", p_name, db, p_fidelity_floor_db, p_image->get_width(), p_image->get_height()));
-					save_to_ctex_format(f, p_image, COMPRESS_LOSSLESS, p_channels, p_compress_format, p_lossy_quality, p_basisu_params, p_bptc_format);
-					break;
+					// A NORMAL MAP UNDER THE FLOOR IS TRIED IN ITS OWN CODEC (longshot patch #146, 12-20; LONGSHOT_PATCHES.md): a picture
+					// whose import says it is a normal map keeps two channels (the shader makes the third), and the form every shipped
+					// game holds a normal map in is the two-channel block codec, BC5 (van Waveren and Castano, Real-Time Normal Map DXT
+					// Compression, 2008). The high-quality codec spends its eight bits a texel on three channels and a normal map of fine
+					// grain falls under the floor by it - and was stored lossless, four bytes a texel on the card. It is tried in BC5
+					// first, measured over its two channels alone against the same floor; only under the floor there too is it lossless.
+					bool two_held = false;
+					if (p_channels == Image::USED_CHANNELS_RG && p_compress_format == Image::COMPRESS_BPTC) {
+						Ref<Image> two = p_image->duplicate();
+						two->_compress_from_channels(Image::COMPRESS_S3TC, Image::USED_CHANNELS_RG, Image::ASTC_FORMAT_4x4, p_bptc_format);
+						if (two->get_format() == Image::FORMAT_RGTC_RG) {
+							const float db_two = fidelity_db_two(p_image, two);
+							if (db_two >= p_fidelity_floor_db) {
+								print_line(vformat("[import] %s kept in two channels (BC5): the high-quality codec reads %.1f dB, under the %.0f dB floor; its two channels in their own codec read %.1f (%dx%d)", p_name, db, p_fidelity_floor_db, db_two, p_image->get_width(), p_image->get_height()));
+								image = two;
+								two_held = true;
+							}
+						}
+					}
+					if (!two_held) {
+						print_line(vformat("[import] %s kept lossless: compressed it reads %.1f dB, under the %.0f dB floor (%dx%d)", p_name, db, p_fidelity_floor_db, p_image->get_width(), p_image->get_height()));
+						save_to_ctex_format(f, p_image, COMPRESS_LOSSLESS, p_channels, p_compress_format, p_lossy_quality, p_basisu_params, p_bptc_format);
+						break;
+					}
 				}
 			}
 

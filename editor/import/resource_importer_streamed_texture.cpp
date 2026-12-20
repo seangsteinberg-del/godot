@@ -112,13 +112,26 @@ bool ResourceImporterStreamedTexture::get_option_visibility(const String &p_path
 // picture WHOLE with its smaller levels, stored in the same file (the loader reads the file's own format) and said in the import's
 // log in the texture importer's own words. A three-channel picture is stored with a fourth: the card holds it so, and a streamed
 // texture is made anew at every change of its level, so the widening is paid once here and not at each
-static Ref<Image> _within_the_floor(const Ref<Image> &p_source, const Ref<Image> &p_compressed, float p_floor_db, const String &p_name) {
+static Ref<Image> _within_the_floor(const Ref<Image> &p_source, const Ref<Image> &p_compressed, float p_floor_db, const String &p_name, Image::UsedChannels p_channels, Image::CompressMode p_mode) {
 	if (!(p_floor_db > 0.0f) || p_source->get_format() >= Image::FORMAT_RF) {
 		return p_compressed;
 	}
 	const float db = ResourceImporterTexture::fidelity_db(p_source, p_compressed);
 	if (db >= p_floor_db) {
 		return p_compressed;
+	}
+	// A NORMAL MAP UNDER THE FLOOR IS TRIED IN ITS OWN CODEC (longshot patch #146; the texture importer's own block, word for word in
+	// what it does): BC5 first, measured over its two channels alone against the same floor
+	if (p_channels == Image::USED_CHANNELS_RG && p_mode == Image::COMPRESS_BPTC) {
+		Ref<Image> two = p_source->duplicate();
+		two->compress_from_channels(Image::COMPRESS_S3TC, Image::USED_CHANNELS_RG);
+		if (two->get_format() == Image::FORMAT_RGTC_RG) {
+			const float db_two = ResourceImporterTexture::fidelity_db_two(p_source, two);
+			if (db_two >= p_floor_db) {
+				print_line(vformat("[import] %s kept in two channels (BC5): the high-quality codec reads %.1f dB, under the %.0f dB floor; its two channels in their own codec read %.1f (%dx%d)", p_name, db, p_floor_db, db_two, p_source->get_width(), p_source->get_height()));
+				return two;
+			}
+		}
 	}
 	print_line(vformat("[import] %s kept lossless: compressed it reads %.1f dB, under the %.0f dB floor (%dx%d)", p_name, db, p_floor_db, p_source->get_width(), p_source->get_height()));
 	Ref<Image> whole = p_source->duplicate();
@@ -260,7 +273,7 @@ Error ResourceImporterStreamedTexture::import(ResourceUID::ID p_source_id, const
 			}
 			Ref<Image> image_s3tc_bptc = image->duplicate();
 			image_s3tc_bptc->compress_from_channels(image_compress_mode, used_channels);
-			image_s3tc_bptc = _within_the_floor(image, image_s3tc_bptc, fidelity_floor, p_source_file.get_file());
+			image_s3tc_bptc = _within_the_floor(image, image_s3tc_bptc, fidelity_floor, p_source_file.get_file(), used_channels, image_compress_mode);
 			Error err_s3tc = StreamedTexture2D::_save_data(p_save_path + "." + image_compress_format + ".stex", image_s3tc_bptc, save_flags, streaming_min, streaming_max);
 			ERR_FAIL_COND_V_MSG(err_s3tc != OK, err_s3tc, "Failed to save S3TC/BPTC streamed texture.");
 			if (err_s3tc == OK) {
@@ -281,7 +294,7 @@ Error ResourceImporterStreamedTexture::import(ResourceUID::ID p_source_id, const
 			}
 			Ref<Image> image_etc2_astc = image->duplicate();
 			image_etc2_astc->compress_from_channels(image_compress_mode, used_channels);
-			image_etc2_astc = _within_the_floor(image, image_etc2_astc, fidelity_floor, p_source_file.get_file());
+			image_etc2_astc = _within_the_floor(image, image_etc2_astc, fidelity_floor, p_source_file.get_file(), used_channels, image_compress_mode);
 			Error err_etc2 = StreamedTexture2D::_save_data(p_save_path + "." + image_compress_format + ".stex", image_etc2_astc, save_flags, streaming_min, streaming_max);
 			ERR_FAIL_COND_V_MSG(err_etc2 != OK, err_etc2, "Failed to save ETC2/ASTC streamed texture.");
 			if (err_etc2 == OK) {
