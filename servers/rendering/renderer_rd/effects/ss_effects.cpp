@@ -35,7 +35,6 @@
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/render_scene_buffers_rd.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
-#include "servers/rendering/rendering_server_globals.h"
 
 // LONGSHOT patch #148, SCREEN-SPACE SHADOWS: Bend Studio's own CPU side, as published (Bend::BuildDispatchList; Apache License 2.0)
 #include "thirdparty/bend-sss/bend_sss_cpu.h"
@@ -1187,7 +1186,7 @@ void SSEffects::generate_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, uint32
 		consts.final_value_power = p_settings.power;
 		consts.depth_mip_sampling_offset = XE_GTAO_DEFAULT_DEPTH_MIP_SAMPLING_OFFSET;
 		// "If using TAA then set noiseIndex to frameIndex % 64 - otherwise use 0"
-		const uint32_t frame_counter = p_settings.temporal ? uint32_t(RSG::rasterizer->get_frame_number() % 256) : 0;
+		const uint32_t frame_counter = p_settings.temporal ? uint32_t(p_settings.frame % 256) : 0;
 		consts.noise_index = (ssao_denoise_passes > 0) ? int32_t(frame_counter % 64) : 0;
 	}
 

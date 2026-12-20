@@ -133,6 +133,7 @@ public:
 		float radius = 0.5; // XeGTAO's Radius: the world (view) space size of the occlusion sphere
 		float power = 2.2; // XeGTAO's FinalValuePower
 		bool temporal = false; // the frame has a temporal filter: the noise moves a frame (XeGTAO's NoiseIndex)
+		uint64_t frame = 0; // the frame's number (the reference's frameCounter), read where the frame has a temporal filter
 
 		Size2i full_screen_size;
 	};

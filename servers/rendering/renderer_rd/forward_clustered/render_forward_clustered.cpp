@@ -1550,6 +1550,7 @@ void RenderForwardClustered::_process_ssao(Ref<RenderSceneBuffersRD> p_render_bu
 	settings.radius = environment_get_ssao_radius(p_environment);
 	settings.power = environment_get_ssao_power(p_environment);
 	settings.temporal = p_render_buffers->get_use_taa() || RSE::scaling_3d_mode_type(p_render_buffers->get_scaling_3d_mode()) == RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL;
+	settings.frame = RSG::rasterizer->get_frame_number();
 	settings.full_screen_size = p_render_buffers->get_internal_size();
 
 	ss_effects->ssao_allocate_buffers(p_render_buffers, settings);
