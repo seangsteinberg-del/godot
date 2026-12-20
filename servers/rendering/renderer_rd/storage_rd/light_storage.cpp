@@ -1012,7 +1012,11 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 				light_data.shadow_opacity = (p_using_shadows && light->shadow)
 						? light->param[RSE::LIGHT_PARAM_SHADOW_OPACITY]
 						: 0.0;
-				light_data.sscs_index = light->allow_contact_shadows ? directional_contact_shadows_count++ : 0xffffffff;
+				// LONGSHOT patch #150: the term's layer is the light's place among the lights the pass RUNS for - those that cast shadows
+				// this frame (the renderer's list is of the frame's shadow passes: RenderForwardClustered::_pre_opaque_render). Upstream
+				// counts every light that allows the term, so an unshadowed light listed before a shadowed one moves the shadowed
+				// one's layer off its own
+				light_data.sscs_index = (light->allow_contact_shadows && p_using_shadows && light->shadow) ? directional_contact_shadows_count++ : 0xffffffff;
 
 				float angular_diameter = light->param[RSE::LIGHT_PARAM_SIZE];
 				if (angular_diameter > 0.0) {
