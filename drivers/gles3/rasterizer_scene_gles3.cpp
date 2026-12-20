@@ -1142,7 +1142,7 @@ void RasterizerSceneGLES3::environment_set_ssr_half_size(bool p_half_size) {
 void RasterizerSceneGLES3::environment_set_ssr_roughness_quality(RSE::EnvironmentSSRRoughnessQuality p_quality) {
 }
 
-void RasterizerSceneGLES3::environment_set_ssao_quality(RSE::EnvironmentSSAOQuality p_quality, bool p_half_size, float p_adaptive_target, int p_blur_passes, float p_fadeout_from, float p_fadeout_to) {
+void RasterizerSceneGLES3::environment_set_ssao_quality(RSE::EnvironmentSSAOQuality p_quality, int p_denoise_passes) {
 	ssao_quality = p_quality;
 }
 
@@ -2994,7 +2994,8 @@ void RasterizerSceneGLES3::_render_post_processing(const RenderDataGLES3 *p_rend
 		// This SSAO is not implemented the same way, but uses the intensity and radius
 		// in a similar way.  The parameters are scaled so the SSAO defaults look ok.
 		ssao_strength = environment_get_ssao_intensity(p_render_data->environment) * 2.0;
-		ssao_radius = environment_get_ssao_radius(p_render_data->environment) * 0.5;
+		// (LONGSHOT patch #147: the environment's default radius is XeGTAO's 0.5 where it was 1.0; this renderer's default look is held)
+		ssao_radius = environment_get_ssao_radius(p_render_data->environment);
 	}
 
 	uint64_t bcs_spec_constants = 0;

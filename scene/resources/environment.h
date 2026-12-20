@@ -133,12 +133,11 @@ private:
 
 	// SSAO
 	bool ssao_enabled = false;
-	float ssao_radius = 1.0;
+	// LONGSHOT patch #147: the radius and the power are XeGTAO's own (its Radius and FinalValuePower, at its defaults); the
+	// intensity is read by the compatibility renderer alone
+	float ssao_radius = 0.5;
 	float ssao_intensity = 2.0;
-	float ssao_power = 1.5;
-	float ssao_detail = 0.5;
-	float ssao_horizon = 0.06;
-	float ssao_sharpness = 0.98;
+	float ssao_power = 2.2;
 	float ssao_direct_light_affect = 0.0;
 	float ssao_ao_channel_affect = 0.0;
 	void _update_ssao();
@@ -308,12 +307,6 @@ public:
 	float get_ssao_intensity() const;
 	void set_ssao_power(float p_power);
 	float get_ssao_power() const;
-	void set_ssao_detail(float p_detail);
-	float get_ssao_detail() const;
-	void set_ssao_horizon(float p_horizon);
-	float get_ssao_horizon() const;
-	void set_ssao_sharpness(float p_sharpness);
-	float get_ssao_sharpness() const;
 	void set_ssao_direct_light_affect(float p_direct_light_affect);
 	float get_ssao_direct_light_affect() const;
 	void set_ssao_ao_channel_affect(float p_ao_channel_affect);

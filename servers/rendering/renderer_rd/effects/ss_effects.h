@@ -37,15 +37,14 @@
 #include "servers/rendering/renderer_rd/shaders/effects/screen_space_reflection_hiz.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/screen_space_reflection_resolve.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/ss_effects_downsample.glsl.gen.h"
-#include "servers/rendering/renderer_rd/shaders/effects/ssao.glsl.gen.h"
-#include "servers/rendering/renderer_rd/shaders/effects/ssao_blur.glsl.gen.h"
-#include "servers/rendering/renderer_rd/shaders/effects/ssao_importance_map.glsl.gen.h"
-#include "servers/rendering/renderer_rd/shaders/effects/ssao_interleave.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/ssil.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/ssil_blur.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/ssil_importance_map.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/ssil_interleave.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/subsurface_scattering.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/effects/xe_gtao_denoise.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/effects/xe_gtao_main.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/effects/xe_gtao_prefilter_depths.glsl.gen.h"
 
 #define RB_SCOPE_SSLF SNAME("rb_sslf")
 #define RB_SCOPE_SSDS SNAME("rb_ssds")
@@ -61,6 +60,10 @@
 #define RB_EDGES SNAME("edges")
 #define RB_IMPORTANCE_MAP SNAME("importance_map")
 #define RB_IMPORTANCE_PONG SNAME("importance_pong")
+// LONGSHOT patch #147: XeGTAO's working textures (its edges are RB_EDGES, its output RB_FINAL)
+#define RB_XE_GTAO_DEPTHS SNAME("xe_gtao_depths")
+#define RB_XE_GTAO_AO_TERM SNAME("xe_gtao_ao_term")
+#define RB_XE_GTAO_AO_TERM_PONG SNAME("xe_gtao_ao_term_pong")
 
 #define RB_NORMAL_ROUGHNESS SNAME("normal_roughness")
 #define RB_HIZ SNAME("hiz")
@@ -116,29 +119,24 @@ public:
 	void screen_space_indirect_lighting(Ref<RenderSceneBuffersRD> p_render_buffers, SSILRenderBuffers &p_ssil_buffers, uint32_t p_view, RID p_normal_buffer, const Projection &p_projection, const Projection &p_last_projection, const SSILSettings &p_settings);
 
 	/* SSAO */
-	void ssao_set_quality(RSE::EnvironmentSSAOQuality p_quality, bool p_half_size, float p_adaptive_target, int p_blur_passes, float p_fadeout_from, float p_fadeout_to);
-
-	struct SSAORenderBuffers {
-		bool half_size = false;
-		int buffer_width;
-		int buffer_height;
-		int half_buffer_width;
-		int half_buffer_height;
-	};
+	// LONGSHOT patch #147, THE AMBIENT OCCLUSION IS XeGTAO: Intel's XeGTAO 1.30 (MIT; GameTechDev/XeGTAO at a5b1686), the
+	// ground-truth ambient occlusion of Jimenez et al. 2016, pass for pass - the depths' five levels, the main pass at the
+	// frame's full internal size, the edge-aware denoise - in the place of ASSAO. The quality is the reference's four levels
+	// (Very Low and Low are both its Low), the denoise its zero to three passes.
+	void ssao_set_quality(RSE::EnvironmentSSAOQuality p_quality, int p_denoise_passes);
+	// the depths' five levels ask sixteen texels of the frame's longer side: a frame under that has no ambient occlusion
+	static bool ssao_fits(const Size2i &p_size);
 
 	struct SSAOSettings {
-		float radius = 1.0;
-		float intensity = 2.0;
-		float power = 1.5;
-		float detail = 0.5;
-		float horizon = 0.06;
-		float sharpness = 0.98;
+		float radius = 0.5; // XeGTAO's Radius: the world (view) space size of the occlusion sphere
+		float power = 2.2; // XeGTAO's FinalValuePower
+		bool temporal = false; // the frame has a temporal filter: the noise moves a frame (XeGTAO's NoiseIndex)
 
 		Size2i full_screen_size;
 	};
 
-	void ssao_allocate_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, SSAORenderBuffers &p_ssao_buffers, const SSAOSettings &p_settings);
-	void generate_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, SSAORenderBuffers &p_ssao_buffers, uint32_t p_view, RID p_normal_buffer, const Projection &p_projection, const SSAOSettings &p_settings);
+	void ssao_allocate_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, const SSAOSettings &p_settings);
+	void generate_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_view, RID p_normal_buffer, const Projection &p_projection, const SSAOSettings &p_settings);
 
 	/* Screen Space Reflection */
 	void ssr_set_half_size(bool p_half_size);
@@ -163,11 +161,7 @@ private:
 	/* Settings */
 
 	RSE::EnvironmentSSAOQuality ssao_quality = RSE::ENV_SSAO_QUALITY_MEDIUM;
-	bool ssao_half_size = false;
-	float ssao_adaptive_target = 0.5;
-	int ssao_blur_passes = 2;
-	float ssao_fadeout_from = 50.0;
-	float ssao_fadeout_to = 300.0;
+	int ssao_denoise_passes = 1;
 
 	RSE::EnvironmentSSILQuality ssil_quality = RSE::ENV_SSIL_QUALITY_MEDIUM;
 	bool ssil_half_size = false;
@@ -200,7 +194,6 @@ private:
 		SS_EFFECTS_DOWNSAMPLE_MIPMAP_HALF_RES,
 		SS_EFFECTS_DOWNSAMPLE_HALF,
 		SS_EFFECTS_DOWNSAMPLE_HALF_RES_HALF,
-		SS_EFFECTS_DOWNSAMPLE_FULL_MIPS,
 		SS_EFFECTS_MAX
 	};
 
@@ -214,7 +207,6 @@ private:
 		RID downsample_shader_version;
 		bool used_half_size_last_frame = false;
 		bool used_mips_last_frame = false;
-		bool used_full_mips_last_frame = false;
 
 		RID gather_constants_buffer;
 
@@ -322,99 +314,63 @@ private:
 
 	void gather_ssil(RD::ComputeListID p_compute_list, const RID *p_ssil_slices, const RID *p_edges_slices, const SSILSettings &p_settings, bool p_adaptive_base_pass, RID p_gather_uniform_set, RID p_importance_map_uniform_set, RID p_projection_uniform_set);
 
-	/* SSAO */
+	/* SSAO: XeGTAO (LONGSHOT patch #147) */
 
-	enum SSAOMode {
-		SSAO_GATHER,
-		SSAO_GATHER_BASE,
-		SSAO_GATHER_ADAPTIVE,
-		SSAO_GENERATE_IMPORTANCE_MAP,
-		SSAO_PROCESS_IMPORTANCE_MAPA,
-		SSAO_PROCESS_IMPORTANCE_MAPB,
-		SSAO_BLUR_PASS,
-		SSAO_BLUR_PASS_SMART,
-		SSAO_BLUR_PASS_WIDE,
-		SSAO_INTERLEAVE,
-		SSAO_INTERLEAVE_SMART,
-		SSAO_INTERLEAVE_HALF,
-		SSAO_MAX
+	enum XeGTAOMode {
+		XE_GTAO_PREFILTER_DEPTHS,
+		XE_GTAO_MAIN_LOW,
+		XE_GTAO_MAIN_MEDIUM,
+		XE_GTAO_MAIN_HIGH,
+		XE_GTAO_MAIN_ULTRA,
+		XE_GTAO_DENOISE,
+		XE_GTAO_DENOISE_LAST,
+		XE_GTAO_MAX
 	};
 
-	struct SSAOGatherPushConstant {
-		int32_t screen_size[2];
-		int pass;
-		int quality;
+	// XeGTAO.h's struct GTAOConstants, member for member (shaders/effects/xe_gtao_inc.glsl holds the shader's side);
+	// the reference's Padding0 carries the engine's own word for an orthogonal camera
+	struct XeGTAOConstants {
+		int32_t viewport_size[2];
+		float viewport_pixel_size[2];
 
-		float half_screen_pixel_size[2];
-		int size_multiplier;
-		float detail_intensity;
+		float depth_unpack_consts[2];
+		float camera_tan_half_fov[2];
 
-		float NDC_to_view_mul[2];
-		float NDC_to_view_add[2];
+		float ndc_to_view_mul[2];
+		float ndc_to_view_add[2];
 
-		float pad[2];
-		float half_screen_pixel_size_x025[2];
+		float ndc_to_view_mul_x_pixel_size[2];
+		float effect_radius;
+		float effect_falloff_range;
 
-		float radius;
-		float intensity;
-		float shadow_power;
-		float shadow_clamp;
-
-		float fade_out_mul;
-		float fade_out_add;
-		float horizon_angle_threshold;
-		float inv_radius_near_limit;
-
+		float radius_multiplier;
 		uint32_t is_orthogonal;
-		float neg_inv_radius;
-		float load_counter_avg_div;
-		float adaptive_sample_limit;
+		float final_value_power;
+		float denoise_blur_beta;
 
-		int32_t pass_coord_offset[2];
-		float pass_uv_offset[2];
+		float sample_distribution_power;
+		float thin_occluder_compensation;
+		float depth_mip_sampling_offset;
+		int32_t noise_index;
 	};
 
-	struct SSAOImportanceMapPushConstant {
-		float half_screen_pixel_size[2];
-		float intensity;
-		float power;
-	};
+	struct XeGTAO {
+		XeGTAOConstants constants;
 
-	struct SSAOBlurPushConstant {
-		float edge_sharpness;
-		float pad;
-		float half_screen_pixel_size[2];
-	};
+		XeGtaoPrefilterDepthsShaderRD prefilter_shader;
+		RID prefilter_shader_version;
 
-	struct SSAOInterleavePushConstant {
-		float inv_sharpness;
-		uint32_t size_modifier;
-		float pixel_size[2];
-	};
+		XeGtaoMainShaderRD main_shader;
+		RID main_shader_version;
 
-	struct SSAO {
-		SSAOGatherPushConstant gather_push_constant;
-		SsaoShaderRD gather_shader;
-		RID gather_shader_version;
+		XeGtaoDenoiseShaderRD denoise_shader;
+		RID denoise_shader_version;
 
-		SSAOImportanceMapPushConstant importance_map_push_constant;
-		SsaoImportanceMapShaderRD importance_map_shader;
-		RID importance_map_shader_version;
-		RID importance_map_load_counter;
-		RID counter_uniform_set;
+		RID point_clamp_sampler; // the reference's g_samplerPointClamp
+		RID hilbert_lut; // the reference's 64 x 64 table of XeGTAO::HilbertIndex
 
-		SSAOBlurPushConstant blur_push_constant;
-		SsaoBlurShaderRD blur_shader;
-		RID blur_shader_version;
-
-		SSAOInterleavePushConstant interleave_push_constant;
-		SsaoInterleaveShaderRD interleave_shader;
-		RID interleave_shader_version;
-
-		PipelineDeferredRD pipelines[SSAO_MAX];
+		PipelineDeferredRD pipelines[XE_GTAO_MAX];
 	} ssao;
-
-	void gather_ssao(RD::ComputeListID p_compute_list, const RID *p_ao_slices, const SSAOSettings &p_settings, bool p_adaptive_base_pass, RID p_gather_uniform_set, RID p_importance_map_uniform_set);
 
 	/* Screen Space Reflection */
 

@@ -32,6 +32,7 @@
 
 #include "core/config/project_settings.h"
 #include "servers/rendering/renderer_rd/effects/copy_effects.h"
+#include "servers/rendering/rendering_server_globals.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/render_scene_buffers_rd.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
@@ -48,6 +49,37 @@ static _FORCE_INLINE_ void store_camera(const Projection &p_mtx, float *p_array)
 	}
 }
 
+// LONGSHOT patch #147: XeGTAO.h's constants and its HilbertIndex (Intel, MIT; shaders/effects/xe_gtao_inc.glsl has the shader's side)
+#define XE_GTAO_DEPTH_MIP_LEVELS 5 // this one is hard-coded to 5 for now
+#define XE_GTAO_DEFAULT_RADIUS_MULTIPLIER (1.457f) // allows us to use different value as compared to ground truth radius to counter inherent screen space biases
+#define XE_GTAO_DEFAULT_FALLOFF_RANGE (0.615f) // distant samples contribute less
+#define XE_GTAO_DEFAULT_SAMPLE_DISTRIBUTION_POWER (2.0f) // small crevices more important than big surfaces
+#define XE_GTAO_DEFAULT_THIN_OCCLUDER_COMPENSATION (0.0f) // the new 'thickness heuristic' approach
+#define XE_GTAO_DEFAULT_DEPTH_MIP_SAMPLING_OFFSET (3.30f) // main trade-off between performance (memory bandwidth) and quality (temporal stability is the first affected, thin objects next)
+
+// From https://www.shadertoy.com/view/3tB3z3 - except we're using R2 here
+#define XE_HILBERT_LEVEL 6U
+#define XE_HILBERT_WIDTH ((1U << XE_HILBERT_LEVEL))
+static uint32_t xe_gtao_hilbert_index(uint32_t p_x, uint32_t p_y) {
+	uint32_t index = 0U;
+	for (uint32_t cur_level = XE_HILBERT_WIDTH / 2U; cur_level > 0U; cur_level /= 2U) {
+		uint32_t region_x = (p_x & cur_level) > 0U;
+		uint32_t region_y = (p_y & cur_level) > 0U;
+		index += cur_level * cur_level * ((3U * region_x) ^ region_y);
+		if (region_y == 0U) {
+			if (region_x == 1U) {
+				p_x = uint32_t((XE_HILBERT_WIDTH - 1U)) - p_x;
+				p_y = uint32_t((XE_HILBERT_WIDTH - 1U)) - p_y;
+			}
+
+			uint32_t temp = p_x;
+			p_x = p_y;
+			p_y = temp;
+		}
+	}
+	return index;
+}
+
 SSEffects::SSEffects() {
 	singleton = this;
 
@@ -60,7 +92,6 @@ SSEffects::SSEffects() {
 		downsampler_modes.push_back("\n#define GENERATE_MIPS\n#define USE_HALF_SIZE\n");
 		downsampler_modes.push_back("\n#define USE_HALF_BUFFERS\n");
 		downsampler_modes.push_back("\n#define USE_HALF_BUFFERS\n#define USE_HALF_SIZE\n");
-		downsampler_modes.push_back("\n#define GENERATE_MIPS\n#define GENERATE_FULL_MIPS");
 
 		ss_effects.downsample_shader.initialize(downsampler_modes);
 
@@ -97,6 +128,17 @@ SSEffects::SSEffects() {
 		}
 
 		RD::get_singleton()->buffer_update(ss_effects.gather_constants_buffer, 0, sizeof(SSEffectsGatherConstants), &gather_constants);
+
+		RD::SamplerState sampler;
+		sampler.mag_filter = RD::SAMPLER_FILTER_NEAREST;
+		sampler.min_filter = RD::SAMPLER_FILTER_NEAREST;
+		sampler.mip_filter = RD::SAMPLER_FILTER_NEAREST;
+		sampler.repeat_u = RD::SAMPLER_REPEAT_MODE_MIRRORED_REPEAT;
+		sampler.repeat_v = RD::SAMPLER_REPEAT_MODE_MIRRORED_REPEAT;
+		sampler.repeat_w = RD::SAMPLER_REPEAT_MODE_MIRRORED_REPEAT;
+		sampler.max_lod = 4;
+
+		ss_effects.mirror_sampler = RD::get_singleton()->sampler_create(sampler);
 	}
 
 	// Initialize Screen Space Indirect Lighting (SSIL)
@@ -177,104 +219,83 @@ SSEffects::SSEffects() {
 	}
 
 	// Initialize Screen Space Ambient Occlusion (SSAO)
-	ssao_set_quality(RSE::EnvironmentSSAOQuality(int(GLOBAL_GET("rendering/environment/ssao/quality"))), GLOBAL_GET("rendering/environment/ssao/half_size"), GLOBAL_GET("rendering/environment/ssao/adaptive_target"), GLOBAL_GET("rendering/environment/ssao/blur_passes"), GLOBAL_GET("rendering/environment/ssao/fadeout_from"), GLOBAL_GET("rendering/environment/ssao/fadeout_to"));
+	// LONGSHOT patch #147, THE AMBIENT OCCLUSION IS XeGTAO (Intel, MIT; GameTechDev/XeGTAO at a5b1686): its three programs,
+	// its point sampler and its Hilbert table, made as its reference application makes them (vaGTAO.cpp)
+	ssao_set_quality(RSE::EnvironmentSSAOQuality(int(GLOBAL_GET("rendering/environment/ssao/quality"))), GLOBAL_GET("rendering/environment/ssao/denoise_passes"));
 
 	{
-		RD::SamplerState sampler;
-		sampler.mag_filter = RD::SAMPLER_FILTER_NEAREST;
-		sampler.min_filter = RD::SAMPLER_FILTER_NEAREST;
-		sampler.mip_filter = RD::SAMPLER_FILTER_NEAREST;
-		sampler.repeat_u = RD::SAMPLER_REPEAT_MODE_MIRRORED_REPEAT;
-		sampler.repeat_v = RD::SAMPLER_REPEAT_MODE_MIRRORED_REPEAT;
-		sampler.repeat_w = RD::SAMPLER_REPEAT_MODE_MIRRORED_REPEAT;
-		sampler.max_lod = 4;
-
-		uint32_t pipeline = 0;
 		{
-			Vector<String> ssao_modes;
+			Vector<String> xe_gtao_prefilter_modes;
+			xe_gtao_prefilter_modes.push_back("\n");
 
-			ssao_modes.push_back("\n");
-			ssao_modes.push_back("\n#define SSAO_BASE\n");
-			ssao_modes.push_back("\n#define ADAPTIVE\n");
+			ssao.prefilter_shader.initialize(xe_gtao_prefilter_modes);
+			ssao.prefilter_shader_version = ssao.prefilter_shader.version_create();
+			ssao.pipelines[XE_GTAO_PREFILTER_DEPTHS].create_compute_pipeline(ssao.prefilter_shader.version_get_shader(ssao.prefilter_shader_version, 0));
+		}
 
-			ssao.gather_shader.initialize(ssao_modes);
+		{
+			// the reference's four quality levels, its slices and its steps a slice (vaGTAO.hlsl CSGTAOLow, CSGTAOMedium, CSGTAOHigh, CSGTAOUltra)
+			Vector<String> xe_gtao_main_modes;
+			xe_gtao_main_modes.push_back("\n#define XE_GTAO_SLICE_COUNT 1.0\n#define XE_GTAO_STEPS_PER_SLICE 2.0\n");
+			xe_gtao_main_modes.push_back("\n#define XE_GTAO_SLICE_COUNT 2.0\n#define XE_GTAO_STEPS_PER_SLICE 2.0\n");
+			xe_gtao_main_modes.push_back("\n#define XE_GTAO_SLICE_COUNT 3.0\n#define XE_GTAO_STEPS_PER_SLICE 3.0\n");
+			xe_gtao_main_modes.push_back("\n#define XE_GTAO_SLICE_COUNT 9.0\n#define XE_GTAO_STEPS_PER_SLICE 3.0\n");
 
-			ssao.gather_shader_version = ssao.gather_shader.version_create();
-
-			for (int i = 0; i <= SSAO_GATHER_ADAPTIVE; i++) {
-				ssao.pipelines[pipeline].create_compute_pipeline(ssao.gather_shader.version_get_shader(ssao.gather_shader_version, i));
-				pipeline++;
+			ssao.main_shader.initialize(xe_gtao_main_modes);
+			ssao.main_shader_version = ssao.main_shader.version_create();
+			for (int i = XE_GTAO_MAIN_LOW; i <= XE_GTAO_MAIN_ULTRA; i++) {
+				ssao.pipelines[i].create_compute_pipeline(ssao.main_shader.version_get_shader(ssao.main_shader_version, i - XE_GTAO_MAIN_LOW));
 			}
 		}
 
 		{
-			Vector<String> ssao_modes;
-			ssao_modes.push_back("\n#define GENERATE_MAP\n");
-			ssao_modes.push_back("\n#define PROCESS_MAPA\n");
-			ssao_modes.push_back("\n#define PROCESS_MAPB\n");
+			Vector<String> xe_gtao_denoise_modes;
+			xe_gtao_denoise_modes.push_back("\n");
+			xe_gtao_denoise_modes.push_back("\n#define XE_GTAO_FINAL_APPLY\n");
 
-			ssao.importance_map_shader.initialize(ssao_modes);
-
-			ssao.importance_map_shader_version = ssao.importance_map_shader.version_create();
-
-			for (int i = SSAO_GENERATE_IMPORTANCE_MAP; i <= SSAO_PROCESS_IMPORTANCE_MAPB; i++) {
-				ssao.pipelines[pipeline].create_compute_pipeline(ssao.importance_map_shader.version_get_shader(ssao.importance_map_shader_version, i - SSAO_GENERATE_IMPORTANCE_MAP));
-
-				pipeline++;
-			}
-
-			ssao.importance_map_load_counter = RD::get_singleton()->storage_buffer_create(sizeof(uint32_t));
-			int zero[1] = { 0 };
-			RD::get_singleton()->buffer_update(ssao.importance_map_load_counter, 0, sizeof(uint32_t), &zero);
-			RD::get_singleton()->set_resource_name(ssao.importance_map_load_counter, "Importance Map Load Counter");
-
-			Vector<RD::Uniform> uniforms;
-			{
-				RD::Uniform u;
-				u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
-				u.binding = 0;
-				u.append_id(ssao.importance_map_load_counter);
-				uniforms.push_back(u);
-			}
-			ssao.counter_uniform_set = RD::get_singleton()->uniform_set_create(uniforms, ssao.importance_map_shader.version_get_shader(ssao.importance_map_shader_version, 2), 2);
-			RD::get_singleton()->set_resource_name(ssao.counter_uniform_set, "Load Counter Uniform Set");
-		}
-
-		{
-			Vector<String> ssao_modes;
-			ssao_modes.push_back("\n#define MODE_NON_SMART\n");
-			ssao_modes.push_back("\n#define MODE_SMART\n");
-			ssao_modes.push_back("\n#define MODE_WIDE\n");
-
-			ssao.blur_shader.initialize(ssao_modes);
-
-			ssao.blur_shader_version = ssao.blur_shader.version_create();
-
-			for (int i = SSAO_BLUR_PASS; i <= SSAO_BLUR_PASS_WIDE; i++) {
-				ssao.pipelines[pipeline].create_compute_pipeline(ssao.blur_shader.version_get_shader(ssao.blur_shader_version, i - SSAO_BLUR_PASS));
-
-				pipeline++;
+			ssao.denoise_shader.initialize(xe_gtao_denoise_modes);
+			ssao.denoise_shader_version = ssao.denoise_shader.version_create();
+			for (int i = XE_GTAO_DENOISE; i <= XE_GTAO_DENOISE_LAST; i++) {
+				ssao.pipelines[i].create_compute_pipeline(ssao.denoise_shader.version_get_shader(ssao.denoise_shader_version, i - XE_GTAO_DENOISE));
 			}
 		}
 
 		{
-			Vector<String> ssao_modes;
-			ssao_modes.push_back("\n#define MODE_NON_SMART\n");
-			ssao_modes.push_back("\n#define MODE_SMART\n");
-			ssao_modes.push_back("\n#define MODE_HALF\n");
+			// g_samplerPointClamp: "a sampler with D3D12_FILTER_MIN_MAG_MIP_POINT filter and D3D12_TEXTURE_ADDRESS_MODE_CLAMP addressing mode"
+			RD::SamplerState sampler;
+			sampler.mag_filter = RD::SAMPLER_FILTER_NEAREST;
+			sampler.min_filter = RD::SAMPLER_FILTER_NEAREST;
+			sampler.mip_filter = RD::SAMPLER_FILTER_NEAREST;
+			sampler.repeat_u = RD::SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE;
+			sampler.repeat_v = RD::SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE;
+			sampler.repeat_w = RD::SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE;
 
-			ssao.interleave_shader.initialize(ssao_modes);
-
-			ssao.interleave_shader_version = ssao.interleave_shader.version_create();
-			for (int i = SSAO_INTERLEAVE; i <= SSAO_INTERLEAVE_HALF; i++) {
-				ssao.pipelines[pipeline].create_compute_pipeline(ssao.interleave_shader.version_get_shader(ssao.interleave_shader_version, i - SSAO_INTERLEAVE));
-				pipeline++;
-			}
+			ssao.point_clamp_sampler = RD::get_singleton()->sampler_create(sampler);
+			RD::get_singleton()->set_resource_name(ssao.point_clamp_sampler, "XeGTAO Point Clamp Sampler");
 		}
 
-		ERR_FAIL_COND(pipeline != SSAO_MAX);
+		{
+			// "Hilbert look-up texture! It's a 64 x 64 uint16 texture generated using XeGTAO::HilbertIndex"
+			Vector<uint8_t> lut;
+			lut.resize(XE_HILBERT_WIDTH * XE_HILBERT_WIDTH * sizeof(uint16_t));
+			uint16_t *data = (uint16_t *)lut.ptrw();
+			for (uint32_t x = 0; x < XE_HILBERT_WIDTH; x++) {
+				for (uint32_t y = 0; y < XE_HILBERT_WIDTH; y++) {
+					data[x + XE_HILBERT_WIDTH * y] = uint16_t(xe_gtao_hilbert_index(x, y));
+				}
+			}
 
-		ss_effects.mirror_sampler = RD::get_singleton()->sampler_create(sampler);
+			RD::TextureFormat tf;
+			tf.format = RD::DATA_FORMAT_R16_UINT;
+			tf.width = XE_HILBERT_WIDTH;
+			tf.height = XE_HILBERT_WIDTH;
+			tf.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_UPDATE_BIT;
+
+			Vector<Vector<uint8_t>> lut_layers;
+			lut_layers.push_back(lut);
+			ssao.hilbert_lut = RD::get_singleton()->texture_create(tf, RD::TextureView(), lut_layers);
+			RD::get_singleton()->set_resource_name(ssao.hilbert_lut, "XeGTAO Hilbert LUT");
+		}
 	}
 
 	// Screen Space Reflections
@@ -476,16 +497,16 @@ SSEffects::~SSEffects() {
 
 	{
 		// Cleanup SSAO
-		for (int i = 0; i < SSAO_MAX; i++) {
+		for (int i = 0; i < XE_GTAO_MAX; i++) {
 			ssao.pipelines[i].free();
 		}
 
-		ssao.blur_shader.version_free(ssao.blur_shader_version);
-		ssao.gather_shader.version_free(ssao.gather_shader_version);
-		ssao.interleave_shader.version_free(ssao.interleave_shader_version);
-		ssao.importance_map_shader.version_free(ssao.importance_map_shader_version);
+		ssao.prefilter_shader.version_free(ssao.prefilter_shader_version);
+		ssao.main_shader.version_free(ssao.main_shader_version);
+		ssao.denoise_shader.version_free(ssao.denoise_shader_version);
 
-		RD::get_singleton()->free_rid(ssao.importance_map_load_counter);
+		RD::get_singleton()->free_rid(ssao.point_clamp_sampler);
+		RD::get_singleton()->free_rid(ssao.hilbert_lut);
 	}
 
 	{
@@ -520,31 +541,22 @@ void SSEffects::downsample_depth(Ref<RenderSceneBuffersRD> p_render_buffers, uin
 	// Downsample and deinterleave the depth buffer for SSAO and SSIL
 	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
 
+	// LONGSHOT patch #147: this chain is the SSIL's alone (the ambient occlusion makes XeGTAO's own depths: generate_ssao), so its
+	// mode is the SSIL's settings' and the mode for two effects of different sizes is gone
 	int downsample_mode = SS_EFFECTS_DOWNSAMPLE;
-	bool use_mips = ssao_quality > RSE::ENV_SSAO_QUALITY_MEDIUM || ssil_quality > RSE::ENV_SSIL_QUALITY_MEDIUM;
+	const bool use_mips = ssil_quality > RSE::ENV_SSIL_QUALITY_MEDIUM;
 
-	if (ssao_quality == RSE::ENV_SSAO_QUALITY_VERY_LOW && ssil_quality == RSE::ENV_SSIL_QUALITY_VERY_LOW) {
+	if (ssil_quality == RSE::ENV_SSIL_QUALITY_VERY_LOW) {
 		downsample_mode = SS_EFFECTS_DOWNSAMPLE_HALF;
 	} else if (use_mips) {
 		downsample_mode = SS_EFFECTS_DOWNSAMPLE_MIPMAP;
 	}
 
 	bool use_half_size = false;
-	bool use_full_mips = false;
 
-	if (ssao_half_size && ssil_half_size) {
+	if (ssil_half_size) {
 		downsample_mode++;
 		use_half_size = true;
-	} else if (ssao_half_size != ssil_half_size) {
-		if (use_mips) {
-			downsample_mode = SS_EFFECTS_DOWNSAMPLE_FULL_MIPS;
-			use_full_mips = true;
-		} else {
-			// Only need the first two mipmaps, but the cost to generate the next two is trivial
-			// TODO investigate the benefit of a shader version to generate only 2 mips
-			downsample_mode = SS_EFFECTS_DOWNSAMPLE_MIPMAP;
-			use_mips = true;
-		}
 	}
 
 	RID shader = ss_effects.downsample_shader.version_get_shader(ss_effects.downsample_shader_version, downsample_mode);
@@ -559,10 +571,7 @@ void SSEffects::downsample_depth(Ref<RenderSceneBuffersRD> p_render_buffers, uin
 		thread_local LocalVector<RD::Uniform> u_depths;
 		u_depths.clear();
 
-		// Note, use_full_mips is true if either SSAO or SSIL uses half size, but the other full size and we're using mips.
-		// That means we're filling all 5 levels.
-		// In this scenario `depth_index` will be 0.
-		for (int i = 0; i < (use_full_mips ? 4 : 3); i++) {
+		for (int i = 0; i < 3; i++) {
 			RID depth_mipmap = p_render_buffers->get_texture_slice(RB_SCOPE_SSDS, RB_LINEAR_DEPTH, p_view * 4, depth_index + i + 1, 4, 1);
 
 			RD::Uniform u_depth;
@@ -572,7 +581,6 @@ void SSEffects::downsample_depth(Ref<RenderSceneBuffersRD> p_render_buffers, uin
 			u_depths.push_back(u_depth);
 		}
 
-		// This before only used SS_EFFECTS_DOWNSAMPLE_MIPMAP or SS_EFFECTS_DOWNSAMPLE_FULL_MIPS
 		downsample_uniform_set = uniform_set_cache->get_cache_vec(shader, 2, u_depths);
 	}
 
@@ -621,7 +629,6 @@ void SSEffects::downsample_depth(Ref<RenderSceneBuffersRD> p_render_buffers, uin
 	RD::get_singleton()->draw_command_end_label();
 	RD::get_singleton()->compute_list_end();
 
-	ss_effects.used_full_mips_last_frame = use_full_mips;
 	ss_effects.used_half_size_last_frame = use_half_size;
 	ss_effects.used_mips_last_frame = use_mips;
 }
@@ -1045,381 +1052,196 @@ void SSEffects::screen_space_indirect_lighting(Ref<RenderSceneBuffersRD> p_rende
 
 /* SSAO */
 
-void SSEffects::ssao_set_quality(RSE::EnvironmentSSAOQuality p_quality, bool p_half_size, float p_adaptive_target, int p_blur_passes, float p_fadeout_from, float p_fadeout_to) {
+// LONGSHOT patch #147, THE AMBIENT OCCLUSION IS XeGTAO: what follows is the reference application's own driver (vaGTAO.cpp
+// UpdateTexturesAndShaders, UpdateConstants, Compute) and XeGTAO.h's GTAOUpdateConstants, in this renderer's terms.
+
+void SSEffects::ssao_set_quality(RSE::EnvironmentSSAOQuality p_quality, int p_denoise_passes) {
 	ssao_quality = p_quality;
-	ssao_half_size = p_half_size;
-	ssao_adaptive_target = p_adaptive_target;
-	ssao_blur_passes = p_blur_passes;
-	ssao_fadeout_from = p_fadeout_from;
-	ssao_fadeout_to = p_fadeout_to;
+	ssao_denoise_passes = CLAMP(p_denoise_passes, 0, 3); // XeGTAO's DenoisePasses: 0 disabled, 1 sharp, 2 medium, 3 soft
 }
 
-void SSEffects::gather_ssao(RD::ComputeListID p_compute_list, const RID *p_ao_slices, const SSAOSettings &p_settings, bool p_adaptive_base_pass, RID p_gather_uniform_set, RID p_importance_map_uniform_set) {
+bool SSEffects::ssao_fits(const Size2i &p_size) {
+	return MAX(p_size.x, p_size.y) >= (1 << (XE_GTAO_DEPTH_MIP_LEVELS - 1));
+}
+
+void SSEffects::ssao_allocate_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, const SSAOSettings &p_settings) {
+	// XeGTAO's working textures, a layer a view. As we're not clearing these, and render buffers will return the cached texture
+	// if it already exists, we don't first check has_texture here.
+	// The reference holds the term in an R8_UINT ("these could be anything else as long as the shading side matches"): an
+	// R8_UNORM takes the same eight bits, and the scene shader samples the final one as it always has.
+	const uint32_t usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT;
+
+	p_render_buffers->create_texture(RB_SCOPE_SSAO, RB_XE_GTAO_DEPTHS, RD::DATA_FORMAT_R16_SFLOAT, usage_bits, RD::TEXTURE_SAMPLES_1, p_settings.full_screen_size, 0, XE_GTAO_DEPTH_MIP_LEVELS);
+	p_render_buffers->create_texture(RB_SCOPE_SSAO, RB_EDGES, RD::DATA_FORMAT_R8_UNORM, usage_bits, RD::TEXTURE_SAMPLES_1, p_settings.full_screen_size);
+	p_render_buffers->create_texture(RB_SCOPE_SSAO, RB_XE_GTAO_AO_TERM, RD::DATA_FORMAT_R8_UNORM, usage_bits, RD::TEXTURE_SAMPLES_1, p_settings.full_screen_size);
+	p_render_buffers->create_texture(RB_SCOPE_SSAO, RB_XE_GTAO_AO_TERM_PONG, RD::DATA_FORMAT_R8_UNORM, usage_bits, RD::TEXTURE_SAMPLES_1, p_settings.full_screen_size);
+	p_render_buffers->create_texture(RB_SCOPE_SSAO, RB_FINAL, RD::DATA_FORMAT_R8_UNORM, usage_bits, RD::TEXTURE_SAMPLES_1, p_settings.full_screen_size);
+}
+
+void SSEffects::generate_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_view, RID p_normal_buffer, const Projection &p_projection, const SSAOSettings &p_settings) {
 	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
 	ERR_FAIL_NULL(uniform_set_cache);
 
-	RD::get_singleton()->compute_list_bind_uniform_set(p_compute_list, p_gather_uniform_set, 0);
-	if ((ssao_quality == RSE::ENV_SSAO_QUALITY_ULTRA) && !p_adaptive_base_pass) {
-		RD::get_singleton()->compute_list_bind_uniform_set(p_compute_list, p_importance_map_uniform_set, 1);
-	}
-
-	RID shader = ssao.gather_shader.version_get_shader(ssao.gather_shader_version, 1); //
-
-	for (int i = 0; i < 4; i++) {
-		if ((ssao_quality == RSE::ENV_SSAO_QUALITY_VERY_LOW) && ((i == 1) || (i == 2))) {
-			continue;
-		}
-
-		RD::Uniform u_ao_slice(RD::UNIFORM_TYPE_IMAGE, 0, p_ao_slices[i]);
-
-		ssao.gather_push_constant.pass_coord_offset[0] = i % 2;
-		ssao.gather_push_constant.pass_coord_offset[1] = i / 2;
-		ssao.gather_push_constant.pass_uv_offset[0] = ((i % 2) - 0.0) / p_settings.full_screen_size.x;
-		ssao.gather_push_constant.pass_uv_offset[1] = ((i / 2) - 0.0) / p_settings.full_screen_size.y;
-		ssao.gather_push_constant.pass = i;
-		RD::get_singleton()->compute_list_bind_uniform_set(p_compute_list, uniform_set_cache->get_cache(shader, 2, u_ao_slice), 2);
-		RD::get_singleton()->compute_list_set_push_constant(p_compute_list, &ssao.gather_push_constant, sizeof(SSAOGatherPushConstant));
-
-		Size2i size;
-		// Make sure we use the same size as with which our buffer was created
-		if (ssao_half_size) {
-			size.x = (p_settings.full_screen_size.x + 3) / 4;
-			size.y = (p_settings.full_screen_size.y + 3) / 4;
-		} else {
-			size.x = (p_settings.full_screen_size.x + 1) / 2;
-			size.y = (p_settings.full_screen_size.y + 1) / 2;
-		}
-
-		RD::get_singleton()->compute_list_dispatch_threads(p_compute_list, size.x, size.y, 1);
-	}
-	RD::get_singleton()->compute_list_add_barrier(p_compute_list);
-}
-
-void SSEffects::ssao_allocate_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, SSAORenderBuffers &p_ssao_buffers, const SSAOSettings &p_settings) {
-	if (p_ssao_buffers.half_size != ssao_half_size) {
-		p_render_buffers->clear_context(RB_SCOPE_SSAO);
-	}
-
-	p_ssao_buffers.half_size = ssao_half_size;
-	if (ssao_half_size) {
-		p_ssao_buffers.buffer_width = (p_settings.full_screen_size.x + 3) / 4;
-		p_ssao_buffers.buffer_height = (p_settings.full_screen_size.y + 3) / 4;
-		p_ssao_buffers.half_buffer_width = (p_settings.full_screen_size.x + 7) / 8;
-		p_ssao_buffers.half_buffer_height = (p_settings.full_screen_size.y + 7) / 8;
-	} else {
-		p_ssao_buffers.buffer_width = (p_settings.full_screen_size.x + 1) / 2;
-		p_ssao_buffers.buffer_height = (p_settings.full_screen_size.y + 1) / 2;
-		p_ssao_buffers.half_buffer_width = (p_settings.full_screen_size.x + 3) / 4;
-		p_ssao_buffers.half_buffer_height = (p_settings.full_screen_size.y + 3) / 4;
-	}
-
-	uint32_t view_count = p_render_buffers->get_view_count();
-	Size2i full_size = Size2i(p_ssao_buffers.buffer_width, p_ssao_buffers.buffer_height);
-	Size2i half_size = Size2i(p_ssao_buffers.half_buffer_width, p_ssao_buffers.half_buffer_height);
-
-	// As we're not clearing these, and render buffers will return the cached texture if it already exists,
-	// we don't first check has_texture here
-
-	p_render_buffers->create_texture(RB_SCOPE_SSAO, RB_DEINTERLEAVED, RD::DATA_FORMAT_R8G8_UNORM, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, full_size, 4 * view_count);
-	p_render_buffers->create_texture(RB_SCOPE_SSAO, RB_DEINTERLEAVED_PONG, RD::DATA_FORMAT_R8G8_UNORM, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, full_size, 4 * view_count);
-	p_render_buffers->create_texture(RB_SCOPE_SSAO, RB_IMPORTANCE_MAP, RD::DATA_FORMAT_R8_UNORM, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, half_size);
-	p_render_buffers->create_texture(RB_SCOPE_SSAO, RB_IMPORTANCE_PONG, RD::DATA_FORMAT_R8_UNORM, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, half_size);
-	p_render_buffers->create_texture(RB_SCOPE_SSAO, RB_FINAL, RD::DATA_FORMAT_R8_UNORM, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1);
-}
-
-void SSEffects::generate_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, SSAORenderBuffers &p_ssao_buffers, uint32_t p_view, RID p_normal_buffer, const Projection &p_projection, const SSAOSettings &p_settings) {
-	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
-	ERR_FAIL_NULL(uniform_set_cache);
-	MaterialStorage *material_storage = MaterialStorage::get_singleton();
-	ERR_FAIL_NULL(material_storage);
+	const Size2i size = p_settings.full_screen_size;
 
 	// Obtain our (cached) buffer slices for the view we are rendering.
-	RID ao_deinterleaved = p_render_buffers->get_texture_slice(RB_SCOPE_SSAO, RB_DEINTERLEAVED, p_view * 4, 0, 4, 1);
-	RID ao_pong = p_render_buffers->get_texture_slice(RB_SCOPE_SSAO, RB_DEINTERLEAVED_PONG, p_view * 4, 0, 4, 1);
-	RID importance_map = p_render_buffers->get_texture_slice(RB_SCOPE_SSAO, RB_IMPORTANCE_MAP, p_view, 0);
-	RID importance_pong = p_render_buffers->get_texture_slice(RB_SCOPE_SSAO, RB_IMPORTANCE_PONG, p_view, 0);
+	RID working_depths = p_render_buffers->get_texture_slice(RB_SCOPE_SSAO, RB_XE_GTAO_DEPTHS, p_view, 0, 1, XE_GTAO_DEPTH_MIP_LEVELS);
+	RID working_depths_mips[XE_GTAO_DEPTH_MIP_LEVELS];
+	for (uint32_t i = 0; i < XE_GTAO_DEPTH_MIP_LEVELS; i++) {
+		working_depths_mips[i] = p_render_buffers->get_texture_slice(RB_SCOPE_SSAO, RB_XE_GTAO_DEPTHS, p_view, i);
+	}
+	RID working_edges = p_render_buffers->get_texture_slice(RB_SCOPE_SSAO, RB_EDGES, p_view, 0);
+	RID working_ao_term = p_render_buffers->get_texture_slice(RB_SCOPE_SSAO, RB_XE_GTAO_AO_TERM, p_view, 0);
+	RID working_ao_term_pong = p_render_buffers->get_texture_slice(RB_SCOPE_SSAO, RB_XE_GTAO_AO_TERM_PONG, p_view, 0);
 	RID ao_final = p_render_buffers->get_texture_slice(RB_SCOPE_SSAO, RB_FINAL, p_view, 0);
 
-	RID ao_deinterleaved_slices[4];
-	RID ao_pong_slices[4];
-	for (uint32_t i = 0; i < 4; i++) {
-		ao_deinterleaved_slices[i] = p_render_buffers->get_texture_slice(RB_SCOPE_SSAO, RB_DEINTERLEAVED, p_view * 4 + i, 0);
-		ao_pong_slices[i] = p_render_buffers->get_texture_slice(RB_SCOPE_SSAO, RB_DEINTERLEAVED_PONG, p_view * 4 + i, 0);
+	// XeGTAO::GTAOUpdateConstants
+	{
+		XeGTAOConstants &consts = ssao.constants;
+
+		consts.viewport_size[0] = size.x;
+		consts.viewport_size[1] = size.y;
+		consts.viewport_pixel_size[0] = 1.0f / float(size.x);
+		consts.viewport_pixel_size[1] = 1.0f / float(size.y);
+
+		// "float depthLinearizeMul = ( clipFar * clipNear ) / ( clipFar - clipNear ); float depthLinearizeAdd = clipFar / ( clipFar - clipNear );"
+		// read from the projection as the device's depth buffer holds it (the engine's corrected projection: downsample_depth's own lines)
+		Projection correction;
+		correction.set_depth_correction(false);
+		const Projection temp = correction * p_projection;
+
+		float depth_linearize_mul = -temp.columns[3][2];
+		float depth_linearize_add = temp.columns[2][2];
+		// "correct the handedness issue."
+		if (depth_linearize_mul * depth_linearize_add < 0) {
+			depth_linearize_add = -depth_linearize_add;
+		}
+		consts.depth_unpack_consts[0] = depth_linearize_mul;
+		consts.depth_unpack_consts[1] = depth_linearize_add;
+		consts.is_orthogonal = p_projection.is_orthogonal();
+		if (consts.is_orthogonal) {
+			// the engine's: an orthogonal camera's depth is unpacked from its two planes (xe_gtao_inc.glsl)
+			consts.depth_unpack_consts[0] = p_projection.get_z_near();
+			consts.depth_unpack_consts[1] = p_projection.get_z_far();
+		}
+
+		const float tan_half_fov_y = 1.0f / p_projection.columns[1][1];
+		const float tan_half_fov_x = 1.0f / p_projection.columns[0][0];
+		consts.camera_tan_half_fov[0] = tan_half_fov_x;
+		consts.camera_tan_half_fov[1] = tan_half_fov_y;
+
+		consts.ndc_to_view_mul[0] = consts.camera_tan_half_fov[0] * 2.0f;
+		consts.ndc_to_view_mul[1] = consts.camera_tan_half_fov[1] * -2.0f;
+		consts.ndc_to_view_add[0] = consts.camera_tan_half_fov[0] * -1.0f;
+		consts.ndc_to_view_add[1] = consts.camera_tan_half_fov[1] * 1.0f;
+
+		consts.ndc_to_view_mul_x_pixel_size[0] = consts.ndc_to_view_mul[0] * consts.viewport_pixel_size[0];
+		consts.ndc_to_view_mul_x_pixel_size[1] = consts.ndc_to_view_mul[1] * consts.viewport_pixel_size[1];
+
+		consts.effect_radius = p_settings.radius;
+
+		consts.effect_falloff_range = XE_GTAO_DEFAULT_FALLOFF_RANGE;
+		consts.denoise_blur_beta = (ssao_denoise_passes == 0) ? (1e4f) : (1.2f); // high value disables denoise - more elegant & correct way would be do set all edges to 0
+
+		consts.radius_multiplier = XE_GTAO_DEFAULT_RADIUS_MULTIPLIER;
+		consts.sample_distribution_power = XE_GTAO_DEFAULT_SAMPLE_DISTRIBUTION_POWER;
+		consts.thin_occluder_compensation = XE_GTAO_DEFAULT_THIN_OCCLUDER_COMPENSATION;
+		consts.final_value_power = p_settings.power;
+		consts.depth_mip_sampling_offset = XE_GTAO_DEFAULT_DEPTH_MIP_SAMPLING_OFFSET;
+		// "If using TAA then set noiseIndex to frameIndex % 64 - otherwise use 0"
+		const uint32_t frame_counter = p_settings.temporal ? uint32_t(RSG::rasterizer->get_frame_number() % 256) : 0;
+		consts.noise_index = (ssao_denoise_passes > 0) ? int32_t(frame_counter % 64) : 0;
 	}
 
 	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
-	memset(&ssao.gather_push_constant, 0, sizeof(SSAOGatherPushConstant));
-	/* FIRST PASS */
-
-	RID shader = ssao.gather_shader.version_get_shader(ssao.gather_shader_version, SSAO_GATHER);
-	RID default_sampler = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_LINEAR, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
-
 	RD::get_singleton()->draw_command_begin_label("Process Screen-Space Ambient Occlusion");
-	/* SECOND PASS */
-	// Sample SSAO
+
+	// XeGTAO_PrefilterDepths16x16
 	{
-		RD::get_singleton()->draw_command_begin_label("Gather Samples");
-		ssao.gather_push_constant.screen_size[0] = p_settings.full_screen_size.x;
-		ssao.gather_push_constant.screen_size[1] = p_settings.full_screen_size.y;
+		RD::get_singleton()->draw_command_begin_label("Prefilter Depths");
 
-		ssao.gather_push_constant.half_screen_pixel_size[0] = 2.0 / p_settings.full_screen_size.x;
-		ssao.gather_push_constant.half_screen_pixel_size[1] = 2.0 / p_settings.full_screen_size.y;
-		if (ssao_half_size) {
-			ssao.gather_push_constant.half_screen_pixel_size[0] *= 2.0;
-			ssao.gather_push_constant.half_screen_pixel_size[1] *= 2.0;
-		}
-		ssao.gather_push_constant.half_screen_pixel_size_x025[0] = ssao.gather_push_constant.half_screen_pixel_size[0] * 0.75;
-		ssao.gather_push_constant.half_screen_pixel_size_x025[1] = ssao.gather_push_constant.half_screen_pixel_size[1] * 0.75;
-		float tan_half_fov_x = 1.0 / p_projection.columns[0][0];
-		float tan_half_fov_y = 1.0 / p_projection.columns[1][1];
-		ssao.gather_push_constant.NDC_to_view_mul[0] = tan_half_fov_x * 2.0;
-		ssao.gather_push_constant.NDC_to_view_mul[1] = tan_half_fov_y * -2.0;
-		ssao.gather_push_constant.NDC_to_view_add[0] = tan_half_fov_x * -1.0;
-		ssao.gather_push_constant.NDC_to_view_add[1] = tan_half_fov_y;
-		ssao.gather_push_constant.is_orthogonal = p_projection.is_orthogonal();
+		RID shader = ssao.prefilter_shader.version_get_shader(ssao.prefilter_shader_version, 0);
+		RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, ssao.pipelines[XE_GTAO_PREFILTER_DEPTHS].get_rid());
 
-		ssao.gather_push_constant.radius = p_settings.radius;
-		float radius_near_limit = (p_settings.radius * 1.2f);
-		if (ssao_quality <= RSE::ENV_SSAO_QUALITY_LOW) {
-			radius_near_limit *= 1.50f;
+		RD::Uniform u_raw_depth(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ ssao.point_clamp_sampler, p_render_buffers->get_depth_texture(p_view) }));
+		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 0, u_raw_depth), 0);
 
-			if (ssao_quality == RSE::ENV_SSAO_QUALITY_VERY_LOW) {
-				ssao.gather_push_constant.radius *= 0.8f;
-			}
-		}
-		radius_near_limit /= tan_half_fov_y;
-		ssao.gather_push_constant.intensity = p_settings.intensity;
-		ssao.gather_push_constant.shadow_power = p_settings.power;
-		ssao.gather_push_constant.shadow_clamp = 0.98;
-		ssao.gather_push_constant.fade_out_mul = -1.0 / (ssao_fadeout_to - ssao_fadeout_from);
-		ssao.gather_push_constant.fade_out_add = ssao_fadeout_from / (ssao_fadeout_to - ssao_fadeout_from) + 1.0;
-		ssao.gather_push_constant.horizon_angle_threshold = p_settings.horizon;
-		ssao.gather_push_constant.inv_radius_near_limit = 1.0f / radius_near_limit;
-		ssao.gather_push_constant.neg_inv_radius = -1.0 / ssao.gather_push_constant.radius;
+		RD::Uniform u_mip0(RD::UNIFORM_TYPE_IMAGE, 0, working_depths_mips[0]);
+		RD::Uniform u_mip1(RD::UNIFORM_TYPE_IMAGE, 1, working_depths_mips[1]);
+		RD::Uniform u_mip2(RD::UNIFORM_TYPE_IMAGE, 2, working_depths_mips[2]);
+		RD::Uniform u_mip3(RD::UNIFORM_TYPE_IMAGE, 3, working_depths_mips[3]);
+		RD::Uniform u_mip4(RD::UNIFORM_TYPE_IMAGE, 4, working_depths_mips[4]);
+		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 1, u_mip0, u_mip1, u_mip2, u_mip3, u_mip4), 1);
 
-		ssao.gather_push_constant.load_counter_avg_div = 9.0 / float((p_ssao_buffers.half_buffer_width) * (p_ssao_buffers.half_buffer_height) * 255);
-		ssao.gather_push_constant.adaptive_sample_limit = ssao_adaptive_target;
+		RD::get_singleton()->compute_list_set_push_constant(compute_list, &ssao.constants, sizeof(XeGTAOConstants));
 
-		ssao.gather_push_constant.detail_intensity = p_settings.detail;
-		ssao.gather_push_constant.quality = MAX(0, ssao_quality - 1);
-		ssao.gather_push_constant.size_multiplier = ssao_half_size ? 2 : 1;
+		// "each is thread group handles a 16x16 block (with [numthreads(8, 8, 1)] and each logical thread handling a 2x2 block)"
+		RD::get_singleton()->compute_list_dispatch(compute_list, (size.x + 16 - 1) / 16, (size.y + 16 - 1) / 16, 1);
+		RD::get_singleton()->compute_list_add_barrier(compute_list);
 
-		// We are using our uniform cache so our uniform sets are automatically freed when our textures are freed.
-		// It also ensures that we're reusing the right cached entry in a multiview situation without us having to
-		// remember each instance of the uniform set.
-		RID gather_uniform_set;
-		{
-			RID depth_texture_view = p_render_buffers->get_texture_slice(RB_SCOPE_SSDS, RB_LINEAR_DEPTH, p_view * 4, ssao_half_size ? 1 : 0, 4, 4);
-
-			RD::Uniform u_depth_texture_view;
-			u_depth_texture_view.uniform_type = RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE;
-			u_depth_texture_view.binding = 0;
-			u_depth_texture_view.append_id(ss_effects.mirror_sampler);
-			u_depth_texture_view.append_id(depth_texture_view);
-
-			RD::Uniform u_normal_buffer;
-			u_normal_buffer.uniform_type = RD::UNIFORM_TYPE_IMAGE;
-			u_normal_buffer.binding = 1;
-			u_normal_buffer.append_id(p_normal_buffer);
-
-			RD::Uniform u_gather_constants_buffer;
-			u_gather_constants_buffer.uniform_type = RD::UNIFORM_TYPE_UNIFORM_BUFFER;
-			u_gather_constants_buffer.binding = 2;
-			u_gather_constants_buffer.append_id(ss_effects.gather_constants_buffer);
-
-			gather_uniform_set = uniform_set_cache->get_cache(shader, 0, u_depth_texture_view, u_normal_buffer, u_gather_constants_buffer);
-		}
-
-		RID importance_map_uniform_set;
-		{
-			RD::Uniform u_pong;
-			u_pong.uniform_type = RD::UNIFORM_TYPE_IMAGE;
-			u_pong.binding = 0;
-			u_pong.append_id(ao_pong);
-
-			RD::Uniform u_importance_map;
-			u_importance_map.uniform_type = RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE;
-			u_importance_map.binding = 1;
-			u_importance_map.append_id(default_sampler);
-			u_importance_map.append_id(importance_map);
-
-			RD::Uniform u_load_counter;
-			u_load_counter.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
-			u_load_counter.binding = 2;
-			u_load_counter.append_id(ssao.importance_map_load_counter);
-
-			RID shader_adaptive = ssao.gather_shader.version_get_shader(ssao.gather_shader_version, SSAO_GATHER_ADAPTIVE);
-			importance_map_uniform_set = uniform_set_cache->get_cache(shader_adaptive, 1, u_pong, u_importance_map, u_load_counter);
-		}
-
-		if (ssao_quality == RSE::ENV_SSAO_QUALITY_ULTRA) {
-			RD::get_singleton()->draw_command_begin_label("Generate Importance Map");
-			ssao.importance_map_push_constant.half_screen_pixel_size[0] = 1.0 / p_ssao_buffers.buffer_width;
-			ssao.importance_map_push_constant.half_screen_pixel_size[1] = 1.0 / p_ssao_buffers.buffer_height;
-			ssao.importance_map_push_constant.intensity = p_settings.intensity;
-			ssao.importance_map_push_constant.power = p_settings.power;
-
-			//base pass
-			RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, ssao.pipelines[SSAO_GATHER_BASE].get_rid());
-			gather_ssao(compute_list, ao_pong_slices, p_settings, true, gather_uniform_set, RID());
-
-			//generate importance map
-			RID gen_imp_shader = ssao.importance_map_shader.version_get_shader(ssao.importance_map_shader_version, 0);
-			RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, ssao.pipelines[SSAO_GENERATE_IMPORTANCE_MAP].get_rid());
-
-			RD::Uniform u_ao_pong_with_sampler(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ default_sampler, ao_pong }));
-			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(gen_imp_shader, 0, u_ao_pong_with_sampler), 0);
-
-			RD::Uniform u_importance_map(RD::UNIFORM_TYPE_IMAGE, 0, Vector<RID>({ importance_map }));
-			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(gen_imp_shader, 1, u_importance_map), 1);
-
-			RD::get_singleton()->compute_list_set_push_constant(compute_list, &ssao.importance_map_push_constant, sizeof(SSAOImportanceMapPushConstant));
-			RD::get_singleton()->compute_list_dispatch_threads(compute_list, p_ssao_buffers.half_buffer_width, p_ssao_buffers.half_buffer_height, 1);
-			RD::get_singleton()->compute_list_add_barrier(compute_list);
-
-			//process importance map A
-			RID proc_imp_shader_a = ssao.importance_map_shader.version_get_shader(ssao.importance_map_shader_version, 1);
-			RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, ssao.pipelines[SSAO_PROCESS_IMPORTANCE_MAPA].get_rid());
-
-			RD::Uniform u_importance_map_with_sampler(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ default_sampler, importance_map }));
-			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(proc_imp_shader_a, 0, u_importance_map_with_sampler), 0);
-
-			RD::Uniform u_importance_map_pong(RD::UNIFORM_TYPE_IMAGE, 0, Vector<RID>({ importance_pong }));
-			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(proc_imp_shader_a, 1, u_importance_map_pong), 1);
-
-			RD::get_singleton()->compute_list_set_push_constant(compute_list, &ssao.importance_map_push_constant, sizeof(SSAOImportanceMapPushConstant));
-			RD::get_singleton()->compute_list_dispatch_threads(compute_list, p_ssao_buffers.half_buffer_width, p_ssao_buffers.half_buffer_height, 1);
-			RD::get_singleton()->compute_list_add_barrier(compute_list);
-
-			//process Importance Map B
-			RID proc_imp_shader_b = ssao.importance_map_shader.version_get_shader(ssao.importance_map_shader_version, 2);
-			RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, ssao.pipelines[SSAO_PROCESS_IMPORTANCE_MAPB].get_rid());
-
-			RD::Uniform u_importance_map_pong_with_sampler(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ default_sampler, importance_pong }));
-			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(proc_imp_shader_b, 0, u_importance_map_pong_with_sampler), 0);
-
-			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(proc_imp_shader_b, 1, u_importance_map), 1);
-			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, ssao.counter_uniform_set, 2);
-			RD::get_singleton()->compute_list_set_push_constant(compute_list, &ssao.importance_map_push_constant, sizeof(SSAOImportanceMapPushConstant));
-			RD::get_singleton()->compute_list_dispatch_threads(compute_list, p_ssao_buffers.half_buffer_width, p_ssao_buffers.half_buffer_height, 1);
-			RD::get_singleton()->compute_list_add_barrier(compute_list);
-
-			RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, ssao.pipelines[SSAO_GATHER_ADAPTIVE].get_rid());
-			RD::get_singleton()->draw_command_end_label(); // Importance Map
-		} else {
-			RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, ssao.pipelines[SSAO_GATHER].get_rid());
-		}
-
-		gather_ssao(compute_list, ao_deinterleaved_slices, p_settings, false, gather_uniform_set, importance_map_uniform_set);
-		RD::get_singleton()->draw_command_end_label(); // Gather SSAO
+		RD::get_singleton()->draw_command_end_label(); // Prefilter Depths
 	}
 
-	//	/* THIRD PASS */
-	//	// Blur
-	//
+	// XeGTAO_MainPass
 	{
-		RD::get_singleton()->draw_command_begin_label("Edge-Aware Blur");
-		ssao.blur_push_constant.edge_sharpness = 1.0 - p_settings.sharpness;
-		ssao.blur_push_constant.half_screen_pixel_size[0] = 1.0 / p_ssao_buffers.buffer_width;
-		ssao.blur_push_constant.half_screen_pixel_size[1] = 1.0 / p_ssao_buffers.buffer_height;
+		RD::get_singleton()->draw_command_begin_label("Main Pass");
 
-		int blur_passes = ssao_quality > RSE::ENV_SSAO_QUALITY_VERY_LOW ? ssao_blur_passes : 1;
+		// the reference's QualityLevel (0: low; 1: medium; 2: high; 3: ultra); the engine's Very Low is its Low
+		const int quality_level = CLAMP(int(ssao_quality) - 1, 0, 3);
 
-		shader = ssao.blur_shader.version_get_shader(ssao.blur_shader_version, 0);
+		RID shader = ssao.main_shader.version_get_shader(ssao.main_shader_version, quality_level);
+		RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, ssao.pipelines[XE_GTAO_MAIN_LOW + quality_level].get_rid());
 
-		for (int pass = 0; pass < blur_passes; pass++) {
-			int blur_pipeline = SSAO_BLUR_PASS;
-			if (ssao_quality > RSE::ENV_SSAO_QUALITY_VERY_LOW) {
-				if (pass < blur_passes - 2) {
-					blur_pipeline = SSAO_BLUR_PASS_WIDE;
-				} else {
-					blur_pipeline = SSAO_BLUR_PASS_SMART;
-				}
-			}
+		RD::Uniform u_working_depths(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ ssao.point_clamp_sampler, working_depths }));
+		RD::Uniform u_normal_buffer(RD::UNIFORM_TYPE_IMAGE, 1, p_normal_buffer);
+		RD::Uniform u_hilbert_lut(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 2, Vector<RID>({ ssao.point_clamp_sampler, ssao.hilbert_lut }));
+		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 0, u_working_depths, u_normal_buffer, u_hilbert_lut), 0);
 
-			for (int i = 0; i < 4; i++) {
-				if ((ssao_quality == RSE::ENV_SSAO_QUALITY_VERY_LOW) && ((i == 1) || (i == 2))) {
-					continue;
-				}
+		RD::Uniform u_working_ao_term(RD::UNIFORM_TYPE_IMAGE, 0, working_ao_term);
+		RD::Uniform u_working_edges(RD::UNIFORM_TYPE_IMAGE, 1, working_edges);
+		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 1, u_working_ao_term, u_working_edges), 1);
 
-				RID blur_shader = ssao.blur_shader.version_get_shader(ssao.blur_shader_version, blur_pipeline - SSAO_BLUR_PASS);
-				RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, ssao.pipelines[blur_pipeline].get_rid());
-				if (pass % 2 == 0) {
-					if (ssao_quality == RSE::ENV_SSAO_QUALITY_VERY_LOW) {
-						RD::Uniform u_ao_slices_with_sampler(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ default_sampler, ao_deinterleaved_slices[i] }));
-						RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(blur_shader, 0, u_ao_slices_with_sampler), 0);
-					} else {
-						RD::Uniform u_ao_slices_with_sampler(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ ss_effects.mirror_sampler, ao_deinterleaved_slices[i] }));
-						RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(blur_shader, 0, u_ao_slices_with_sampler), 0);
-					}
+		RD::get_singleton()->compute_list_set_push_constant(compute_list, &ssao.constants, sizeof(XeGTAOConstants));
 
-					RD::Uniform u_ao_pong_slices(RD::UNIFORM_TYPE_IMAGE, 0, Vector<RID>({ ao_pong_slices[i] }));
-					RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(blur_shader, 1, u_ao_pong_slices), 1);
-				} else {
-					if (ssao_quality == RSE::ENV_SSAO_QUALITY_VERY_LOW) {
-						RD::Uniform u_ao_pong_slices_with_sampler(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ default_sampler, ao_pong_slices[i] }));
-						RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(blur_shader, 0, u_ao_pong_slices_with_sampler), 0);
-					} else {
-						RD::Uniform u_ao_pong_slices_with_sampler(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ ss_effects.mirror_sampler, ao_pong_slices[i] }));
-						RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(blur_shader, 0, u_ao_pong_slices_with_sampler), 0);
-					}
+		RD::get_singleton()->compute_list_dispatch_threads(compute_list, size.x, size.y, 1);
+		RD::get_singleton()->compute_list_add_barrier(compute_list);
 
-					RD::Uniform u_ao_slices(RD::UNIFORM_TYPE_IMAGE, 0, Vector<RID>({ ao_deinterleaved_slices[i] }));
-					RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(blur_shader, 1, u_ao_slices), 1);
-				}
-				RD::get_singleton()->compute_list_set_push_constant(compute_list, &ssao.blur_push_constant, sizeof(SSAOBlurPushConstant));
+		RD::get_singleton()->draw_command_end_label(); // Main Pass
+	}
 
-				RD::get_singleton()->compute_list_dispatch_threads(compute_list, p_ssao_buffers.buffer_width, p_ssao_buffers.buffer_height, 1);
-			}
+	// XeGTAO_Denoise
+	{
+		RD::get_singleton()->draw_command_begin_label("Denoise");
 
+		const int pass_count = MAX(1, ssao_denoise_passes); // even without denoising we have to run a single last pass to output correct term into the external output texture
+		for (int i = 0; i < pass_count; i++) {
+			const bool last_pass = i == pass_count - 1;
+
+			const int mode = last_pass ? XE_GTAO_DENOISE_LAST : XE_GTAO_DENOISE;
+			RID shader = ssao.denoise_shader.version_get_shader(ssao.denoise_shader_version, mode - XE_GTAO_DENOISE);
+			RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, ssao.pipelines[mode].get_rid());
+
+			RD::Uniform u_ao_term(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ ssao.point_clamp_sampler, working_ao_term })); // see SWAP below
+			RD::Uniform u_edges(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ ssao.point_clamp_sampler, working_edges }));
+			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 0, u_ao_term, u_edges), 0);
+
+			RD::Uniform u_output(RD::UNIFORM_TYPE_IMAGE, 0, last_pass ? ao_final : working_ao_term_pong);
+			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 1, u_output), 1);
+
+			RD::get_singleton()->compute_list_set_push_constant(compute_list, &ssao.constants, sizeof(XeGTAOConstants));
+
+			// "we're computing 2 horizontal pixels at a time (performance optimization)"
+			RD::get_singleton()->compute_list_dispatch_threads(compute_list, (size.x + 1) / 2, size.y, 1);
 			RD::get_singleton()->compute_list_add_barrier(compute_list);
+
+			SWAP(working_ao_term, working_ao_term_pong); // ping becomes pong, pong becomes ping.
 		}
-		RD::get_singleton()->draw_command_end_label(); // Blur
+
+		RD::get_singleton()->draw_command_end_label(); // Denoise
 	}
 
-	/* FOURTH PASS */
-	// Interleave buffers
-	// back to full size
-	{
-		RD::get_singleton()->draw_command_begin_label("Interleave Buffers");
-		ssao.interleave_push_constant.inv_sharpness = 1.0 - p_settings.sharpness;
-		ssao.interleave_push_constant.pixel_size[0] = 1.0 / p_settings.full_screen_size.x;
-		ssao.interleave_push_constant.pixel_size[1] = 1.0 / p_settings.full_screen_size.y;
-		ssao.interleave_push_constant.size_modifier = uint32_t(ssao_half_size ? 4 : 2);
-
-		shader = ssao.interleave_shader.version_get_shader(ssao.interleave_shader_version, 0);
-
-		int interleave_pipeline = SSAO_INTERLEAVE_HALF;
-		if (ssao_quality == RSE::ENV_SSAO_QUALITY_LOW) {
-			interleave_pipeline = SSAO_INTERLEAVE;
-		} else if (ssao_quality >= RSE::ENV_SSAO_QUALITY_MEDIUM) {
-			interleave_pipeline = SSAO_INTERLEAVE_SMART;
-		}
-
-		RID interleave_shader = ssao.interleave_shader.version_get_shader(ssao.interleave_shader_version, interleave_pipeline - SSAO_INTERLEAVE);
-		RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, ssao.pipelines[interleave_pipeline].get_rid());
-
-		RD::Uniform u_upscale_buffer(RD::UNIFORM_TYPE_IMAGE, 0, Vector<RID>({ ao_final }));
-		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(interleave_shader, 0, u_upscale_buffer), 0);
-
-		if (ssao_quality > RSE::ENV_SSAO_QUALITY_VERY_LOW && ssao_blur_passes % 2 == 0) {
-			RD::Uniform u_ao(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ default_sampler, ao_deinterleaved }));
-			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(interleave_shader, 1, u_ao), 1);
-		} else {
-			RD::Uniform u_ao(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ default_sampler, ao_pong }));
-			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(interleave_shader, 1, u_ao), 1);
-		}
-
-		RD::get_singleton()->compute_list_set_push_constant(compute_list, &ssao.interleave_push_constant, sizeof(SSAOInterleavePushConstant));
-
-		RD::get_singleton()->compute_list_dispatch_threads(compute_list, p_settings.full_screen_size.x, p_settings.full_screen_size.y, 1);
-		RD::get_singleton()->draw_command_end_label(); // Interleave
-	}
-	RD::get_singleton()->draw_command_end_label(); //SSAO
+	RD::get_singleton()->draw_command_end_label(); // SSAO
 	RD::get_singleton()->compute_list_end();
-
-	int zero[1] = { 0 };
-	RD::get_singleton()->buffer_update(ssao.importance_map_load_counter, 0, sizeof(uint32_t), &zero);
 }
 
 /* Screen Space Reflection */

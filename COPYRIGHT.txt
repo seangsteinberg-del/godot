@@ -157,16 +157,20 @@ Copyright: 2014-2015, NVIDIA CORPORATION
 License: BSD-3-clause and Expat
 
 Files: servers/rendering/renderer_rd/shaders/effects/ss_effects_downsample.glsl
- servers/rendering/renderer_rd/shaders/effects/ssao_blur.glsl
- servers/rendering/renderer_rd/shaders/effects/ssao_importance_map.glsl
- servers/rendering/renderer_rd/shaders/effects/ssao_interleave.glsl
- servers/rendering/renderer_rd/shaders/effects/ssao.glsl
  servers/rendering/renderer_rd/shaders/effects/ssil_blur.glsl
  servers/rendering/renderer_rd/shaders/effects/ssil_importance_map.glsl
  servers/rendering/renderer_rd/shaders/effects/ssil_interleave.glsl
  servers/rendering/renderer_rd/shaders/effects/ssil.glsl
 Comment: Intel ASSAO and related files
 Copyright: 2016, Intel Corporation
+License: Expat
+
+Files: servers/rendering/renderer_rd/shaders/effects/xe_gtao_denoise.glsl
+ servers/rendering/renderer_rd/shaders/effects/xe_gtao_inc.glsl
+ servers/rendering/renderer_rd/shaders/effects/xe_gtao_main.glsl
+ servers/rendering/renderer_rd/shaders/effects/xe_gtao_prefilter_depths.glsl
+Comment: Intel XeGTAO
+Copyright: 2016-2021, Intel Corporation
 License: Expat
 
 Files: servers/rendering/renderer_rd/shaders/effects/taa_resolve.glsl
